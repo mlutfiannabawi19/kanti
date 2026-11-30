@@ -1,0 +1,122 @@
+export type ProductCategory = 'Makanan' | 'Minuman' | 'Camilan' | 'Paket' | 'Lainnya';
+
+export const PRODUCT_CATEGORIES: ProductCategory[] = [
+  'Makanan',
+  'Minuman',
+  'Camilan',
+  'Paket',
+  'Lainnya',
+];
+
+export const PRODUCT_UNITS = ['Porsi', 'Gelas', 'Pcs', 'Bungkus', 'Botol', 'Mangkuk', 'Paket'] as const;
+
+export interface Product {
+  id: string;
+  sku: string;
+  name: string;
+  category: ProductCategory;
+  price: number;
+  costPrice: number;
+  stock: number;
+  minStock: number;
+  unit: string;
+  isActive: boolean;
+  imageDataUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StockMovementType = 'sale' | 'restock' | 'out' | 'opname' | 'void_restore';
+
+export interface StockMovement {
+  id: string;
+  productId: string;
+  productName: string;
+  type: StockMovementType;
+  delta: number;
+  stockBefore: number;
+  stockAfter: number;
+  note: string;
+  createdAt: string;
+}
+
+export type PaymentMethod = 'Tunai' | 'QRIS' | 'Transfer';
+
+export const PAYMENT_METHODS: PaymentMethod[] = ['Tunai', 'QRIS', 'Transfer'];
+
+export interface CartItem {
+  productId: string;
+  sku: string;
+  name: string;
+  price: number;
+  costPrice: number;
+  unit: string;
+  quantity: number;
+  note?: string;
+}
+
+export interface SaleTransaction {
+  id: string;
+  invoiceNumber: string;
+  items: CartItem[];
+  subtotal: number;
+  discount: number;
+  taxRate: number;
+  taxAmount: number;
+  total: number;
+  paidAmount: number;
+  changeAmount: number;
+  paymentMethod: PaymentMethod;
+  customerOrTable: string;
+  cashierName: string;
+  createdAt: string;
+  status: 'completed' | 'voided';
+}
+
+export type ExpenseCategory =
+  | 'Bahan Baku'
+  | 'Bumbu & Sayur'
+  | 'Minuman & Es'
+  | 'Kemasan'
+  | 'Operasional & Gas'
+  | 'Gaji & Lainnya';
+
+export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'Bahan Baku',
+  'Bumbu & Sayur',
+  'Minuman & Es',
+  'Kemasan',
+  'Operasional & Gas',
+  'Gaji & Lainnya',
+];
+
+export interface ExpenseEntry {
+  id: string;
+  title: string;
+  category: ExpenseCategory;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  totalAmount: number;
+  supplier: string;
+  date: string; // YYYY-MM-DD
+  note: string;
+  linkedProductId?: string;
+  createdAt: string;
+}
+
+export type PaperWidth = '58mm' | '80mm';
+
+export interface StoreSettings {
+  storeName: string;
+  tagline: string;
+  address: string;
+  phone: string;
+  cashierDefault: string;
+  taxRatePercent: number;
+  receiptFooter: string;
+  paperWidth: PaperWidth;
+  autoOpenReceipt: boolean;
+}
+
+export type NavTab = 'pos' | 'products' | 'stock' | 'expenses' | 'reports' | 'settings';
