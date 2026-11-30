@@ -21,7 +21,7 @@ import type {
   StoreSettings,
 } from '../types/pos';
 import { compressBannerImage, compressQrisImage } from '../utils/imageCompression';
-import { DEFAULT_BANNER_URL } from '../utils/posCalculations';
+import { clampPaymentTimeoutMinutes, DEFAULT_BANNER_URL } from '../utils/posCalculations';
 import {
   buildEscPosReceiptBytes,
   connectBluetoothPrinter,
@@ -95,6 +95,7 @@ export function SettingsView({
       ...form,
       storeName: form.storeName.trim() || 'Kantin Aminatul Jannah',
       taxRatePercent: Math.max(0, Math.min(100, Number(form.taxRatePercent) || 0)),
+      paymentTimeoutMinutes: clampPaymentTimeoutMinutes(form.paymentTimeoutMinutes),
       cashierPin: cleanPin,
     };
     await onSaveSettings(nextSettings);
@@ -707,6 +708,34 @@ export function SettingsView({
                 placeholder="Contoh: Kantin Aminatul Jannah"
                 className="w-full rounded-lg border border-[#E2E6DF] px-3 py-2 text-sm focus:border-[#1E4D3B] focus:outline-none"
               />
+            </div>
+
+            <div>
+              <label
+                htmlFor="set-payment-timeout"
+                className="block text-xs font-medium text-[#18221D] mb-1"
+              >
+                Batas Waktu Pembayaran QRIS &amp; Transfer (Menit)
+              </label>
+              <div className="flex items-center gap-3">
+                <input
+                  id="set-payment-timeout"
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={form.paymentTimeoutMinutes ?? 5}
+                  onChange={(e) =>
+                    setForm((f) => ({
+                      ...f,
+                      paymentTimeoutMinutes: Math.max(1, Math.min(60, Number(e.target.value) || 1)),
+                    }))
+                  }
+                  className="w-28 rounded-lg border border-[#E2E6DF] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#1E4D3B] focus:outline-none"
+                />
+                <span className="text-xs text-[#56635B]">
+                  Menit (default 5 menit, rentang 1–60 menit)
+                </span>
+              </div>
             </div>
 
             <div className="flex justify-end pt-2">

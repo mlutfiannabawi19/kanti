@@ -7,13 +7,23 @@ import {
   buildMonthlyReportCsv,
   calculateCartTotals,
   calculateChange,
+  clampPaymentTimeoutMinutes,
   computeMonthlyFinancialReport,
+  computePaymentDeadline,
+  formatCountdownMmSs,
   formatRupiah,
   generateCustomerOrderCode,
   generateQueueNumber,
+  getCustomerOrderStepIndex,
+  getRemainingPaymentMs,
+  isProductAvailable,
   parseTableFromSearch,
+  sortProductsByAvailability,
   splitItemsByKitchenStation,
   stripUndefined,
+  updateCartItemNote,
+  upsertCartItem,
+  validateAvailableProducts,
   verifyCashierPin,
 } from './posCalculations';
 import {
@@ -33,6 +43,7 @@ const sampleProducts: Product[] = [
     category: 'Makanan',
     price: 25000,
     costPrice: 14000,
+    isAvailable: true,
     stock: 20,
     minStock: 5,
     unit: 'Porsi',
@@ -47,6 +58,7 @@ const sampleProducts: Product[] = [
     category: 'Minuman',
     price: 12000,
     costPrice: 5000,
+    isAvailable: true,
     stock: 10,
     minStock: 3,
     unit: 'Gelas',
@@ -72,6 +84,7 @@ const sampleSettings: StoreSettings = {
   bankName: 'BRI',
   bankAccountNumber: '1234567890',
   bankAccountHolder: 'Kantin Aminatul Jannah',
+  paymentTimeoutMinutes: 5,
   stationPrinterMode: 'browser',
   kitchenPrinter: {
     name: 'Printer Dapur Makanan',
@@ -502,4 +515,102 @@ test('splitItemsByKitchenStation and buildProductionTickets split food vs drinks
   assert.equal(drinkOnly.length, 1);
   assert.equal(drinkOnly[0].station, 'drink');
 });
+
+test('isProductAvailable, sortProductsByAvailability, and validateAvailableProducts keep Tersedia on top and Kosong at bottom', () => {
+  const mixed: Product[] = [
+    { ...sampleProducts[0], id: 'out-1', name: 'Soto Habis', isAvailable: false },
+    { ...sampleProducts[0], id: 'avail-1', name: 'Bakso Tersedia', isAvailable: true },
+    { ...sampleProducts[1], id: 'out-2', name: 'Es Jeruk Habis', isAvailable: false },
+    { ...sampleProducts[1], id: 'avail-2', name: 'Kopi Tubruk', isAvailable: true },
+  ];
+
+  assert.equal(isProductAvailable(mixed[0]), false);
+  assert.equal(isProductAvailable(mixed[1]), true);
+
+  const sorted = sortProductsByAvailability(mixed);
+  assert.deepEqual(
+    sorted.map((p) => p.id),
+    ['avail-1', 'avail-2', 'out-1', 'out-2']
+  );
+
+  const okCheck = validateAvailableProducts(mixed, [
+    {
+      productId: 'avail-1',
+      sku: 'MKN-001',
+      name: 'Bakso Tersedia',
+      price: 25000,
+      costPrice: 14000,
+      unit: 'Porsi',
+      quantity: 2,
+    },
+  ]);
+  assert.equal(okCheck.ok, true);
+
+  const failCheck = validateAvailableProducts(mixed, [
+    {
+      productId: 'out-1',
+      sku: 'MKN-001',
+      name: 'Soto Habis',
+      price: 25000,
+      costPrice: 14000,
+      unit: 'Porsi',
+      quantity: 1,
+    },
+  ]);
+  assert.equal(failCheck.ok, false);
+  assert.ok(failCheck.error?.includes('kosong / habis'));
+});
+
+test('payment timeout clamping, deadline calculation, and countdown MM:SS formatting work accurately', () => {
+  assert.equal(clampPaymentTimeoutMinutes(undefined), 5);
+  assert.equal(clampPaymentTimeoutMinutes(0), 5);
+  assert.equal(clampPaymentTimeoutMinutes(-3), 1);
+  assert.equal(clampPaymentTimeoutMinutes(15), 15);
+  assert.equal(clampPaymentTimeoutMinutes(120), 60);
+
+  const start = '2026-11-30T10:00:00.000Z';
+  const deadline = computePaymentDeadline(start, 5);
+  assert.equal(deadline, '2026-11-30T10:05:00.000Z');
+
+  const remaining = getRemainingPaymentMs(deadline, new Date('2026-11-30T10:03:55.000Z').getTime());
+  assert.equal(remaining, 65_000);
+  assert.equal(formatCountdownMmSs(remaining), '01:05');
+  assert.equal(formatCountdownMmSs(300_000), '05:00');
+  assert.equal(formatCountdownMmSs(0), '00:00');
+});
+
+test('upsertCartItem, updateCartItemNote, and getCustomerOrderStepIndex support ShopeeFood multi-step flow', () => {
+  const availableProd: Product = {
+    ...sampleProducts[0],
+    description: 'Nasi liwet gurih dengan suwiran ayam dan lalapan',
+    isAvailable: true,
+  };
+  const unavailableProd: Product = {
+    ...sampleProducts[1],
+    id: 'out-x',
+    isAvailable: false,
+  };
+
+  let cart = upsertCartItem([], unavailableProd, 1);
+  assert.equal(cart.length, 0);
+
+  cart = upsertCartItem(cart, availableProd, 2);
+  assert.equal(cart.length, 1);
+  assert.equal(cart[0].quantity, 2);
+
+  cart = upsertCartItem(cart, availableProd, 1);
+  assert.equal(cart[0].quantity, 3);
+
+  cart = updateCartItemNote(cart, availableProd.id, 'Sambal dipisah');
+  assert.equal(cart[0].note, 'Sambal dipisah');
+
+  cart = upsertCartItem(cart, availableProd, -3);
+  assert.equal(cart.length, 0);
+
+  assert.equal(getCustomerOrderStepIndex('pending'), 1);
+  assert.equal(getCustomerOrderStepIndex('processing'), 2);
+  assert.equal(getCustomerOrderStepIndex('completed'), 3);
+});
+
+
 

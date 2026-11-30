@@ -54,3 +54,11 @@ export function compressProductImage(file: File): Promise<string> {
 export function compressQrisImage(file: File): Promise<string> {
   return compressImageFile(file, 600, 0.85);
 }
+
+/**
+ * Kompres bukti transfer / QRIS pelanggan: lebar maksimal 720px, format JPEG kualitas 0.7
+ * agar tetap terbaca jelas oleh kasir dan ringan disimpan di Firestore.
+ */
+export function compressPaymentProofImage(file: File): Promise<string> {
+  return compressImageFile(file, 720, 0.7);
+}

@@ -4,7 +4,6 @@ import {
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
   type ExpenseEntry,
-  type Product,
 } from '../types/pos';
 import {
   formatDateId,
@@ -16,11 +15,9 @@ import {
 
 interface ExpensesViewProps {
   expenses: ExpenseEntry[];
-  products: Product[];
   onSaveExpense: (
     data: Omit<ExpenseEntry, 'id' | 'createdAt'>,
-    editingId?: string,
-    restockProductQty?: { productId: string; quantity: number }
+    editingId?: string
   ) => void;
   onDeleteExpense: (id: string) => void;
 }
@@ -35,13 +32,10 @@ interface ExpenseFormState {
   supplier: string;
   date: string;
   note: string;
-  linkedProductId: string;
-  autoRestock: boolean;
 }
 
 export function ExpensesView({
   expenses,
-  products,
   onSaveExpense,
   onDeleteExpense,
 }: ExpensesViewProps) {
@@ -64,8 +58,6 @@ export function ExpensesView({
     supplier: '',
     date: getLocalDateKey(),
     note: '',
-    linkedProductId: '',
-    autoRestock: false,
   });
 
   const filteredExpenses = useMemo(() => {
@@ -107,8 +99,6 @@ export function ExpensesView({
       supplier: '',
       date: getLocalDateKey(),
       note: '',
-      linkedProductId: '',
-      autoRestock: false,
     });
     setIsModalOpen(true);
   };
@@ -127,8 +117,6 @@ export function ExpensesView({
       supplier: exp.supplier,
       date: exp.date,
       note: exp.note,
-      linkedProductId: exp.linkedProductId || '',
-      autoRestock: false,
     });
     setIsModalOpen(true);
   };
@@ -170,11 +158,6 @@ export function ExpensesView({
     const finalUnitPrice =
       unitPrice > 0 ? Math.round(unitPrice) : Math.round(computedTotal / Math.max(1, quantity));
 
-    const restockInfo =
-      !editingExpense && form.autoRestock && form.linkedProductId
-        ? { productId: form.linkedProductId, quantity: Math.max(1, Math.round(quantity)) }
-        : undefined;
-
     onSaveExpense(
       {
         title,
@@ -186,10 +169,8 @@ export function ExpensesView({
         supplier: form.supplier.trim(),
         date: form.date,
         note: form.note.trim(),
-        linkedProductId: form.linkedProductId || undefined,
       },
-      editingExpense?.id,
-      restockInfo
+      editingExpense?.id
     );
 
     setIsModalOpen(false);
@@ -583,40 +564,6 @@ export function ExpensesView({
                   />
                 </div>
               </div>
-
-              {!editingExpense && products.length > 0 && (
-                <div className="rounded-lg border border-[#E2E6DF] bg-[#FAFBF9] p-3 space-y-2">
-                  <label className="flex items-center gap-2 text-xs font-medium text-[#18221D]">
-                    <input
-                      type="checkbox"
-                      checked={form.autoRestock}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, autoRestock: e.target.checked }))
-                      }
-                      className="h-4 w-4 rounded border-[#E2E6DF] accent-[#1E4D3B]"
-                    />
-                    <span>Sekaligus tambah stok produk di POS sebanyak jumlah belanja</span>
-                  </label>
-
-                  {form.autoRestock && (
-                    <select
-                      value={form.linkedProductId}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, linkedProductId: e.target.value }))
-                      }
-                      aria-label="Pilih produk untuk ditambah stoknya"
-                      className="w-full rounded-lg border border-[#E2E6DF] bg-white px-3 py-2 text-xs focus:border-[#1E4D3B] focus:outline-none"
-                    >
-                      <option value="">-- Pilih produk --</option>
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} (Stok saat ini: {p.stock} {p.unit})
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-              )}
 
               <div className="flex justify-end gap-2 border-t border-[#E2E6DF] pt-4">
                 <button

@@ -1,6 +1,5 @@
 import {
   BarChart3,
-  Boxes,
   Mountain,
   Package,
   Printer,
@@ -16,7 +15,6 @@ import type { ThermalPrinterConnection } from '../utils/thermalPrinter';
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  lowStockCount: number;
   pendingOrdersCount: number;
   printerConnection: ThermalPrinterConnection | null;
   storeName: string;
@@ -30,8 +28,7 @@ const NAV_ITEMS: Array<{
   icon: typeof Store;
 }> = [
   { id: 'pos', label: 'Kasir POS', icon: Store },
-  { id: 'products', label: 'Produk', icon: Package },
-  { id: 'stock', label: 'Atur Stok', icon: Boxes },
+  { id: 'products', label: 'Kelola Menu', icon: Package },
   { id: 'expenses', label: 'Belanja', icon: ShoppingBag },
   { id: 'reports', label: 'Laporan Keuangan', icon: BarChart3 },
   { id: 'settings', label: 'Pengaturan', icon: Settings },
@@ -40,7 +37,6 @@ const NAV_ITEMS: Array<{
 export function Sidebar({
   activeTab,
   onSelectTab,
-  lowStockCount,
   pendingOrdersCount,
   printerConnection,
   storeName,
@@ -103,14 +99,6 @@ export function Sidebar({
                     className="font-mono text-xs tabular-nums text-[#FCD34D]"
                   >
                     {pendingOrdersCount}
-                  </span>
-                )}
-                {item.id === 'stock' && lowStockCount > 0 && (
-                  <span
-                    aria-label={`${lowStockCount} produk stok menipis`}
-                    className="font-mono text-xs tabular-nums text-[#FCD34D]"
-                  >
-                    {lowStockCount}
                   </span>
                 )}
               </button>

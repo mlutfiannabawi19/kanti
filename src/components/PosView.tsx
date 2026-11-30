@@ -3,8 +3,10 @@ import {
   BellRing,
   CheckCircle2,
   ChefHat,
+  Clock,
   Coffee,
   Cookie,
+  Eye,
   Minus,
   PackagePlus,
   Plus,
@@ -16,6 +18,7 @@ import {
   UtensilsCrossed,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import {
   PAYMENT_METHODS,
@@ -33,6 +36,8 @@ import {
   DEFAULT_BANNER_URL,
   formatClockTimeId,
   formatRupiah,
+  isProductAvailable,
+  sortProductsByAvailability,
   splitItemsByKitchenStation,
 } from '../utils/posCalculations';
 
@@ -89,6 +94,10 @@ export function PosView({
   onViewQueueReceipt,
   onGoToProducts,
 }: PosViewProps) {
+  const awaitingPaymentOrders = useMemo(
+    () => queueOrders.filter((o) => o.status === 'awaiting_payment'),
+    [queueOrders]
+  );
   const pendingOrders = useMemo(
     () => queueOrders.filter((o) => o.status === 'pending'),
     [queueOrders]
@@ -103,6 +112,7 @@ export function PosView({
   );
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
+  const [proofModalOrder, setProofModalOrder] = useState<CustomerOrder | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'Semua' | ProductCategory>('Semua');
@@ -116,16 +126,20 @@ export function PosView({
 
   const bannerSrc = settings.bannerDataUrl || DEFAULT_BANNER_URL;
 
-  const activeProducts = useMemo(() => products.filter((p) => p.isActive), [products]);
+  const activeProducts = useMemo(
+    () => sortProductsByAvailability(products.filter((p) => p.isActive)),
+    [products]
+  );
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return activeProducts.filter((p) => {
+    const matched = activeProducts.filter((p) => {
       const matchCat = selectedCategory === 'Semua' || p.category === selectedCategory;
       const matchSearch =
         !q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
       return matchCat && matchSearch;
     });
+    return sortProductsByAvailability(matched);
   }, [activeProducts, searchQuery, selectedCategory]);
 
   const parsedDiscount = Number(discountInput) || 0;
@@ -151,15 +165,7 @@ export function PosView({
 
   const handleAddToCart = (product: Product) => {
     setErrorMessage(null);
-    const currentInCart = cartQtyMap.get(product.id) ?? 0;
-    if (product.stock <= 0) {
-      setErrorMessage(`Stok "${product.name}" sedang habis.`);
-      return;
-    }
-    if (currentInCart + 1 > product.stock) {
-      setErrorMessage(
-        `Jumlah "${product.name}" di keranjang mencapai batas stok tersedia (${product.stock} ${product.unit}).`
-      );
+    if (!isProductAvailable(product)) {
       return;
     }
 
@@ -188,19 +194,12 @@ export function PosView({
 
   const handleUpdateQty = (productId: string, delta: number) => {
     setErrorMessage(null);
-    const product = products.find((p) => p.id === productId);
     setCart((prev) => {
       return prev
         .map((item) => {
           if (item.productId !== productId) return item;
           const nextQty = item.quantity + delta;
           if (nextQty <= 0) return null;
-          if (product && nextQty > product.stock) {
-            setErrorMessage(
-              `Stok "${product.name}" tersisa ${product.stock} ${product.unit}.`
-            );
-            return item;
-          }
           return { ...item, quantity: nextQty };
         })
         .filter((item): item is CartItem => item !== null);
@@ -357,11 +356,11 @@ export function PosView({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EDF0EA] pb-3">
               <div>
                 <h2 className="font-display text-sm font-semibold text-[#18221D]">
-                  Menunggu Konfirmasi Kasir ({pendingOrders.length})
+                  Menunggu Verifikasi Pembayaran ({pendingOrders.length})
                 </h2>
                 <p className="text-xs text-[#56635B]">
-                  Cek pembayaran QRIS, Transfer, atau Cash lalu konfirmasi untuk memotong stok dan
-                  mencetak tiket Dapur Makanan &amp; Station Minuman.
+                  Periksa bukti bayar QRIS / Transfer dari pelanggan, lalu konfirmasi untuk
+                  mencatat laporan &amp; mencetak tiket Dapur Makanan dan Station Minuman.
                 </p>
               </div>
             </div>
@@ -369,11 +368,11 @@ export function PosView({
             {pendingOrders.length === 0 ? (
               <div className="rounded-lg border border-dashed border-[#D5DCD2] bg-[#FAFBF9] py-8 px-4 text-center">
                 <p className="text-sm font-medium text-[#18221D]">
-                  Belum ada pesanan baru dari meja pelanggan
+                  Belum ada pesanan menunggu verifikasi
                 </p>
                 <p className="mt-1 text-xs text-[#56635B]">
-                  Pesanan yang dikirim pelanggan via scan QR akan langsung muncul di sini dengan
-                  notifikasi suara.
+                  Pesanan yang sudah mengunggah bukti bayar via scan QR akan langsung muncul di sini
+                  dengan notifikasi suara.
                 </p>
               </div>
             ) : (
@@ -399,8 +398,8 @@ export function PosView({
                             <p className="mt-0.5 text-xs text-[#56635B]">
                               Jam {formatClockTimeId(ord.createdAt)} · Metode:{' '}
                               <strong className="text-[#18221D]">{ord.paymentMethod}</strong>{' '}
-                              {ord.paymentMethod === 'Tunai'
-                                ? '(Bayar Cash di Kasir)'
+                              {ord.paymentProofDataUrl
+                                ? '(Bukti bayar terunggah)'
                                 : ord.paymentConfirmedByCustomer
                                   ? '(Pelanggan klik Sudah Bayar)'
                                   : ''}
@@ -423,7 +422,14 @@ export function PosView({
                               <ul className="space-y-0.5 text-[#18221D]">
                                 {split.kitchenItems.map((it, i) => (
                                   <li key={`${it.productId}-k-${i}`} className="font-medium">
-                                    {it.quantity}x {it.name}
+                                    <span>
+                                      {it.quantity}x {it.name}
+                                    </span>
+                                    {it.note && (
+                                      <span className="block pl-3 text-[11px] font-normal text-[#56635B]">
+                                        Catatan: {it.note}
+                                      </span>
+                                    )}
                                   </li>
                                 ))}
                               </ul>
@@ -439,7 +445,14 @@ export function PosView({
                               <ul className="space-y-0.5 text-[#18221D]">
                                 {split.drinkItems.map((it, i) => (
                                   <li key={`${it.productId}-d-${i}`} className="font-medium">
-                                    {it.quantity}x {it.name}
+                                    <span>
+                                      {it.quantity}x {it.name}
+                                    </span>
+                                    {it.note && (
+                                      <span className="block pl-3 text-[11px] font-normal text-[#56635B]">
+                                        Catatan: {it.note}
+                                      </span>
+                                    )}
                                   </li>
                                 ))}
                               </ul>
@@ -454,16 +467,29 @@ export function PosView({
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E6DF] pt-3">
-                        <button
-                          type="button"
-                          onClick={() => onCancelCustomerOrder(ord.id)}
-                          disabled={isConfirming}
-                          aria-label={`Tolak pesanan ${ord.queueNumber || ord.orderCode}`}
-                          className="rounded-lg border border-[#B91C1C]/30 bg-white px-3.5 py-2 text-xs font-medium text-[#B91C1C] hover:bg-[#FEE2E2] whitespace-nowrap"
-                        >
-                          Tolak
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E6DF] pt-3">
+                        <div className="flex items-center gap-2">
+                          {ord.paymentProofDataUrl && (
+                            <button
+                              type="button"
+                              data-testid={`view-proof-${ord.id}`}
+                              onClick={() => setProofModalOrder(ord)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E4D3B]/30 bg-white px-3 py-2 text-xs font-semibold text-[#1E4D3B] hover:bg-[#EDF2EE] whitespace-nowrap"
+                            >
+                              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Lihat Bukti Bayar</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onCancelCustomerOrder(ord.id)}
+                            disabled={isConfirming}
+                            aria-label={`Tolak pesanan ${ord.queueNumber || ord.orderCode}`}
+                            className="rounded-lg border border-[#B91C1C]/30 bg-white px-3.5 py-2 text-xs font-medium text-[#B91C1C] hover:bg-[#FEE2E2] whitespace-nowrap"
+                          >
+                            Tolak
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleConfirmOrder(ord)}
@@ -484,6 +510,40 @@ export function PosView({
               </div>
             )}
           </section>
+
+          {awaitingPaymentOrders.length > 0 && (
+            <section
+              aria-label="Pelanggan sedang menyelesaikan pembayaran"
+              className="rounded-xl border border-[#E2E6DF] bg-white p-5 space-y-3"
+            >
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
+                <h2 className="font-display text-sm font-semibold text-[#18221D]">
+                  Sedang Menunggu Pembayaran Pelanggan ({awaitingPaymentOrders.length})
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+                {awaitingPaymentOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="rounded-lg border border-[#E2E6DF] bg-[#FAFBF9] p-3 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-[#18221D] tabular-nums">
+                        {ord.queueNumber} · {ord.tableNumber}
+                      </span>
+                      <span className="font-mono font-semibold text-[#1E4D3B] tabular-nums">
+                        {formatRupiah(ord.total)}
+                      </span>
+                    </div>
+                    <p className="text-[#56635B]">
+                      {ord.customerName} · {ord.paymentMethod} · Belum unggah bukti
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Processing Orders: Currently being cooked/brewed */}
           <section
@@ -656,21 +716,25 @@ export function PosView({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredProducts.map((product) => {
                   const inCartQty = cartQtyMap.get(product.id) ?? 0;
-                  const isOut = product.stock <= 0;
-                  const isLow = product.stock > 0 && product.stock <= product.minStock;
+                  const available = isProductAvailable(product);
                   return (
                     <button
                       key={product.id}
                       type="button"
+                      data-testid={`pos-menu-card-${product.id}`}
                       onClick={() => handleAddToCart(product)}
-                      disabled={isOut}
-                      aria-label={`Tambah ${product.name} ke keranjang`}
-                      className={`group flex flex-col justify-between rounded-xl border bg-white p-4 text-left transition-colors ${
-                        isOut
-                          ? 'border-[#E2E6DF] opacity-60 cursor-not-allowed'
+                      disabled={!available}
+                      aria-label={
+                        available
+                          ? `Tambah ${product.name} ke keranjang`
+                          : `${product.name} habis atau kosong`
+                      }
+                      className={`group flex flex-col justify-between rounded-xl border p-4 text-left transition-colors ${
+                        !available
+                          ? 'border-[#D5DCD2] bg-[#F2F3F0] grayscale opacity-60 cursor-not-allowed'
                           : inCartQty > 0
-                            ? 'border-[#1E4D3B] ring-1 ring-[#1E4D3B]/20 hover:bg-[#FAFBF9]'
-                            : 'border-[#E2E6DF] hover:border-[#B8C4BC] hover:bg-[#FAFBF9]'
+                            ? 'border-[#1E4D3B] bg-white ring-1 ring-[#1E4D3B]/20 hover:bg-[#FAFBF9]'
+                            : 'border-[#E2E6DF] bg-white hover:border-[#B8C4BC] hover:bg-[#FAFBF9]'
                       }`}
                     >
                       <div className="flex items-start gap-3">
@@ -701,22 +765,18 @@ export function PosView({
                           <p className="font-mono text-sm font-semibold text-[#18221D] tabular-nums whitespace-nowrap">
                             {formatRupiah(product.price)}
                           </p>
-                          <p
-                            className={`mt-0.5 text-xs tabular-nums truncate ${
-                              isOut
-                                ? 'font-medium text-[#B91C1C]'
-                                : isLow
-                                  ? 'font-medium text-[#B45309]'
-                                  : 'text-[#56635B]'
-                            }`}
-                          >
-                            {isOut
-                              ? 'Stok Habis'
-                              : `Stok ${product.stock} ${product.unit}`}
-                          </p>
+                          {available ? (
+                            <p className="mt-0.5 text-xs font-medium text-[#15803D]">
+                              Tersedia · {product.unit}
+                            </p>
+                          ) : (
+                            <span className="mt-1 inline-block rounded bg-[#B91C1C] px-2 py-0.5 text-[10px] font-bold tracking-wider text-white uppercase">
+                              HABIS / KOSONG
+                            </span>
+                          )}
                         </div>
 
-                        {inCartQty > 0 ? (
+                        {!available ? null : inCartQty > 0 ? (
                           <span className="inline-flex h-8 min-w-8 items-center justify-center rounded-lg bg-[#1E4D3B] px-2.5 font-mono text-xs font-semibold text-white tabular-nums whitespace-nowrap shrink-0">
                             {inCartQty}x
                           </span>
@@ -969,6 +1029,77 @@ export function PosView({
                 >
                   <Printer className="h-4 w-4" aria-hidden="true" />
                   <span>{submitting ? 'Memproses...' : 'Proses & Cetak Struk'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Preview Bukti Pembayaran Pelanggan */}
+      {proofModalOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="proof-modal-title"
+        >
+          <div className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-xl border border-[#E2E6DF] bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#E2E6DF] px-5 py-3.5">
+              <div className="min-w-0">
+                <h3
+                  id="proof-modal-title"
+                  className="font-display text-sm font-semibold text-[#18221D] truncate"
+                >
+                  Bukti Pembayaran · Antrian {proofModalOrder.queueNumber}
+                </h3>
+                <p className="text-xs text-[#56635B] truncate">
+                  {proofModalOrder.customerName} ({proofModalOrder.tableNumber}) ·{' '}
+                  {proofModalOrder.paymentMethod} · {formatRupiah(proofModalOrder.total)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProofModalOrder(null)}
+                aria-label="Tutup bukti pembayaran"
+                className="rounded-lg p-1.5 text-[#56635B] hover:bg-[#F2F4F0]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {proofModalOrder.paymentProofDataUrl ? (
+                <img
+                  src={proofModalOrder.paymentProofDataUrl}
+                  alt={`Bukti pembayaran ${proofModalOrder.customerName}`}
+                  className="mx-auto max-h-[60vh] w-auto rounded-lg border border-[#E2E6DF] object-contain"
+                />
+              ) : (
+                <p className="text-center text-xs text-[#56635B] py-8">
+                  Tidak ada gambar bukti pembayaran terlampir.
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 border-t border-[#E2E6DF] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setProofModalOrder(null)}
+                  className="rounded-lg border border-[#E2E6DF] px-4 py-2 text-xs font-medium text-[#56635B] hover:bg-[#F6F7F4]"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = proofModalOrder;
+                    setProofModalOrder(null);
+                    await handleConfirmOrder(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D3B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163B2D]"
+                >
+                  <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Konfirmasi &amp; Cetak Tiket</span>
                 </button>
               </div>
             </div>

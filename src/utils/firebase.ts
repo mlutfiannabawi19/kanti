@@ -193,6 +193,18 @@ export async function deleteProductFromFirestore(productId: string): Promise<voi
   await deleteDoc(doc(db, COLLECTIONS.PRODUCTS, productId));
 }
 
+export async function toggleProductAvailabilityInFirestore(
+  productId: string,
+  isAvailable: boolean,
+  updatedAt: string
+): Promise<void> {
+  await setDoc(
+    doc(db, COLLECTIONS.PRODUCTS, productId),
+    { isAvailable, updatedAt },
+    { merge: true }
+  );
+}
+
 export async function saveStockAdjustmentToFirestore(
   updatedProduct: Product,
   movement: StockMovement
@@ -307,6 +319,31 @@ export async function updateCustomerOrderStatusInFirestore(
   await setDoc(
     doc(db, COLLECTIONS.CUSTOMER_ORDERS, orderId),
     { status },
+    { merge: true }
+  );
+}
+
+export async function submitCustomerPaymentProofInFirestore(
+  orderId: string,
+  paymentProofDataUrl: string,
+  paymentSubmittedAt: string
+): Promise<void> {
+  await setDoc(
+    doc(db, COLLECTIONS.CUSTOMER_ORDERS, orderId),
+    {
+      status: 'pending' as CustomerOrderStatus,
+      paymentConfirmedByCustomer: true,
+      paymentProofDataUrl,
+      paymentSubmittedAt,
+    },
+    { merge: true }
+  );
+}
+
+export async function markCustomerOrderExpiredInFirestore(orderId: string): Promise<void> {
+  await setDoc(
+    doc(db, COLLECTIONS.CUSTOMER_ORDERS, orderId),
+    { status: 'expired' as CustomerOrderStatus },
     { merge: true }
   );
 }

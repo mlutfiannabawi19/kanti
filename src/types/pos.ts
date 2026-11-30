@@ -14,11 +14,13 @@ export interface Product {
   id: string;
   sku: string;
   name: string;
+  description?: string;
   category: ProductCategory;
   price: number;
   costPrice: number;
-  stock: number;
-  minStock: number;
+  isAvailable: boolean;
+  stock?: number;
+  minStock?: number;
   unit: string;
   isActive: boolean;
   imageDataUrl?: string;
@@ -74,7 +76,13 @@ export interface SaleTransaction {
   status: 'completed' | 'voided';
 }
 
-export type CustomerOrderStatus = 'pending' | 'processing' | 'completed' | 'cancelled';
+export type CustomerOrderStatus =
+  | 'awaiting_payment'
+  | 'pending'
+  | 'processing'
+  | 'completed'
+  | 'cancelled'
+  | 'expired';
 
 export interface CustomerOrder {
   id: string;
@@ -87,6 +95,9 @@ export interface CustomerOrder {
   total: number;
   paymentMethod: PaymentMethod;
   paymentConfirmedByCustomer?: boolean;
+  paymentProofDataUrl?: string;
+  paymentSubmittedAt?: string;
+  expiredAt?: string;
   status: CustomerOrderStatus;
   createdAt: string;
   processedTransactionId?: string;
@@ -151,9 +162,10 @@ export interface StoreSettings {
   bankName: string;
   bankAccountNumber: string;
   bankAccountHolder: string;
+  paymentTimeoutMinutes: number;
   stationPrinterMode: StationPrinterMode;
   kitchenPrinter: StationPrinterConfig;
   drinkPrinter: StationPrinterConfig;
 }
 
-export type NavTab = 'pos' | 'products' | 'stock' | 'expenses' | 'reports' | 'settings';
+export type NavTab = 'pos' | 'products' | 'expenses' | 'reports' | 'settings';

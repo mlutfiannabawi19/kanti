@@ -10,7 +10,6 @@ import { ReceiptModal } from './components/ReceiptModal';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
-import { StockView } from './components/StockView';
 import type {
   CartItem,
   CustomerOrder,
@@ -29,27 +28,29 @@ import {
   deleteExpenseFromFirestore,
   deleteProductFromFirestore,
   importBackupToFirestore,
+  markCustomerOrderExpiredInFirestore,
   saveExpenseToFirestore,
   saveProductToFirestore,
-  saveStockAdjustmentToFirestore,
   saveStoreSettingsToFirestore,
+  submitCustomerPaymentProofInFirestore,
   subscribeToFirestoreData,
+  toggleProductAvailabilityInFirestore,
   updateCustomerOrderStatusInFirestore,
   voidTransactionInFirestore,
 } from './utils/firebase';
 import {
-  applyManualStockAdjustment,
-  applySaleStockDeduction,
-  applyVoidStockRestore,
   calculateCartTotals,
   calculateChange,
+  computePaymentDeadline,
   formatDateId,
   generateCustomerOrderCode,
   generateId,
   generateInvoiceNumber,
   generateQueueNumber,
   getLocalDateKey,
+  isProductAvailable,
   parseTableFromSearch,
+  validateAvailableProducts,
 } from './utils/posCalculations';
 import { playNewOrderChime } from './utils/soundAlert';
 import { DEFAULT_STORE_SETTINGS, parseImportedBackup } from './utils/storage';
@@ -67,12 +68,11 @@ const CASHIER_SESSION_KEY = 'kaj_cashier_unlocked_v1';
 const SESSION_ORDERS_KEY = 'kaj_customer_order_ids_v1';
 
 const TAB_TITLES: Record<NavTab, { title: string; subtitle: string }> = {
-  pos: { title: 'Kasir POS', subtitle: 'Layanan pemesanan & pembayaran cepat' },
-  products: { title: 'Manajemen Produk', subtitle: 'Daftar menu, harga jual, dan modal HPP' },
-  stock: { title: 'Atur Stok', subtitle: 'Kontrol persediaan, restock, dan stok opname' },
+  pos: { title: 'Kasir POS', subtitle: 'Layanan pemesanan, verifikasi bukti bayar & cetak dapur' },
+  products: { title: 'Kelola Menu', subtitle: 'Daftar menu, harga jual, modal HPP & status Tersedia/Habis' },
   expenses: { title: 'Belanja & Pengeluaran', subtitle: 'Catat belanja bahan dan biaya operasional' },
   reports: { title: 'Laporan Keuangan Bulanan', subtitle: 'Ringkasan omzet, pengeluaran, dan laba bersih admin' },
-  settings: { title: 'Pengaturan Toko & Printer', subtitle: 'Banner toko, PIN kasir, thermal printer, dan Firestore' },
+  settings: { title: 'Pengaturan Toko & Printer', subtitle: 'Banner, batas waktu bayar, PIN kasir & thermal printer' },
 };
 
 function readSessionCashierUnlocked(): boolean {
@@ -188,18 +188,19 @@ export default function App() {
     }
   };
 
-  const lowStockCount = useMemo(
-    () => products.filter((p) => p.isActive && p.stock <= p.minStock).length,
-    [products]
-  );
-
   const pendingCustomerOrders = useMemo(
     () => customerOrders.filter((o) => o.status === 'pending'),
     [customerOrders]
   );
 
   const activeQueueOrders = useMemo(
-    () => customerOrders.filter((o) => o.status === 'pending' || o.status === 'processing'),
+    () =>
+      customerOrders.filter(
+        (o) =>
+          o.status === 'awaiting_payment' ||
+          o.status === 'pending' ||
+          o.status === 'processing'
+      ),
     [customerOrders]
   );
 
@@ -214,14 +215,19 @@ export default function App() {
     tableNumber: string;
     note: string;
     paymentMethod: PaymentMethod;
-    paymentConfirmedByCustomer: boolean;
     items: CartItem[];
     total: number;
   }): Promise<{ ok: boolean; order?: CustomerOrder; error?: string }> => {
+    const availCheck = validateAvailableProducts(products, payload.items);
+    if (!availCheck.ok) {
+      return { ok: false, error: availCheck.error };
+    }
+
     const now = new Date();
     const nowIso = now.toISOString();
     const todayKey = getLocalDateKey(now);
     const todayCount = customerOrders.filter((o) => getLocalDateKey(o.createdAt) === todayKey).length;
+    const expiredAt = computePaymentDeadline(nowIso, settings.paymentTimeoutMinutes);
 
     const order: CustomerOrder = {
       id: generateId('ord'),
@@ -231,10 +237,11 @@ export default function App() {
       tableNumber: payload.tableNumber,
       note: payload.note,
       paymentMethod: payload.paymentMethod,
-      paymentConfirmedByCustomer: payload.paymentConfirmedByCustomer,
+      paymentConfirmedByCustomer: false,
       items: payload.items,
       total: payload.total,
-      status: 'pending',
+      expiredAt,
+      status: 'awaiting_payment',
       createdAt: nowIso,
     };
 
@@ -251,8 +258,35 @@ export default function App() {
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Gagal mengirim pesanan ke Firestore.',
+        error: err instanceof Error ? err.message : 'Gagal membuat pesanan ke Firestore.',
       };
+    }
+  };
+
+  const handleSubmitPaymentProof = async (
+    orderId: string,
+    proofDataUrl: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      await submitCustomerPaymentProofInFirestore(
+        orderId,
+        proofDataUrl,
+        new Date().toISOString()
+      );
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal mengirim bukti pembayaran.',
+      };
+    }
+  };
+
+  const handleExpireCustomerOrder = async (orderId: string) => {
+    try {
+      await markCustomerOrderExpiredInFirestore(orderId);
+    } catch {
+      // Silent retry on next snapshot/interval if offline
     }
   };
 
@@ -279,6 +313,11 @@ export default function App() {
   const handleConfirmQueueOrder = async (
     order: CustomerOrder
   ): Promise<{ ok: boolean; error?: string }> => {
+    const availCheck = validateAvailableProducts(products, order.items);
+    if (!availCheck.ok) {
+      return { ok: false, error: availCheck.error };
+    }
+
     const nowDate = new Date();
     const nowIso = nowDate.toISOString();
     const todayKey = getLocalDateKey(nowDate);
@@ -286,10 +325,6 @@ export default function App() {
     const invoiceNumber = generateInvoiceNumber(nowDate, todayCount);
 
     const totals = calculateCartTotals(order.items, 0, settings.taxRatePercent);
-    const stockRes = applySaleStockDeduction(products, order.items, nowIso, invoiceNumber);
-    if (stockRes.error) {
-      return { ok: false, error: stockRes.error };
-    }
 
     const tx: SaleTransaction = {
       id: generateId('trx'),
@@ -302,18 +337,15 @@ export default function App() {
       total: totals.total,
       paidAmount: totals.total,
       changeAmount: 0,
-      paymentMethod: order.paymentMethod || 'Tunai',
+      paymentMethod: order.paymentMethod || 'QRIS',
       customerOrTable: `${order.tableNumber} · ${order.customerName} (${order.queueNumber || order.orderCode})`,
       cashierName: settings.cashierDefault || 'Admin Kasir',
       createdAt: nowIso,
       status: 'completed',
     };
 
-    const touchedIds = new Set(order.items.map((i) => i.productId));
-    const changedProducts = stockRes.updatedProducts.filter((p) => touchedIds.has(p.id));
-
     try {
-      await completeSaleInFirestore(tx, changedProducts, stockRes.movements, order.id);
+      await completeSaleInFirestore(tx, [], [], order.id);
     } catch (err) {
       return {
         ok: false,
@@ -407,24 +439,25 @@ export default function App() {
           createdAt: now,
           updatedAt: now,
         };
-        const initialMovement: StockMovement | undefined =
-          created.stock > 0
-            ? {
-                id: generateId('stk'),
-                productId: created.id,
-                productName: created.name,
-                type: 'restock',
-                delta: created.stock,
-                stockBefore: 0,
-                stockAfter: created.stock,
-                note: 'Stok awal produk baru',
-                createdAt: now,
-              }
-            : undefined;
-        await saveProductToFirestore(created, initialMovement);
+        await saveProductToFirestore(created);
       }
     } catch (err) {
-      setFirestoreError(err instanceof Error ? err.message : 'Gagal menyimpan produk ke Firestore.');
+      setFirestoreError(err instanceof Error ? err.message : 'Gagal menyimpan menu ke Firestore.');
+    }
+  };
+
+  const handleToggleProductAvailability = async (product: Product) => {
+    const nextAvailable = !isProductAvailable(product);
+    try {
+      await toggleProductAvailabilityInFirestore(
+        product.id,
+        nextAvailable,
+        new Date().toISOString()
+      );
+    } catch (err) {
+      setFirestoreError(
+        err instanceof Error ? err.message : 'Gagal mengubah status ketersediaan menu.'
+      );
     }
   };
 
@@ -432,29 +465,8 @@ export default function App() {
     try {
       await deleteProductFromFirestore(id);
     } catch (err) {
-      setFirestoreError(err instanceof Error ? err.message : 'Gagal menghapus produk.');
+      setFirestoreError(err instanceof Error ? err.message : 'Gagal menghapus menu.');
     }
-  };
-
-  const handleAdjustStock = (
-    productId: string,
-    mode: 'restock' | 'out' | 'opname',
-    amount: number,
-    note: string
-  ): { ok: boolean; error?: string } => {
-    const now = new Date().toISOString();
-    const res = applyManualStockAdjustment(products, productId, mode, amount, note, now);
-    if (res.error || !res.movement) {
-      return { ok: false, error: res.error || 'Gagal memperbarui stok.' };
-    }
-    const updatedProduct = res.updatedProducts.find((p) => p.id === productId);
-    if (!updatedProduct) {
-      return { ok: false, error: 'Produk tidak ditemukan.' };
-    }
-    saveStockAdjustmentToFirestore(updatedProduct, res.movement).catch((err) => {
-      setFirestoreError(err instanceof Error ? err.message : 'Gagal menyimpan perubahan stok.');
-    });
-    return { ok: true };
   };
 
   const handleCompleteSale = async (payload: {
@@ -477,9 +489,9 @@ export default function App() {
       return { ok: false, error: 'Nominal tunai belum mencukupi.' };
     }
 
-    const stockRes = applySaleStockDeduction(products, payload.items, nowIso, invoiceNumber);
-    if (stockRes.error) {
-      return { ok: false, error: stockRes.error };
+    const availCheck = validateAvailableProducts(products, payload.items);
+    if (!availCheck.ok) {
+      return { ok: false, error: availCheck.error };
     }
 
     const tx: SaleTransaction = {
@@ -500,16 +512,8 @@ export default function App() {
       status: 'completed',
     };
 
-    const touchedIds = new Set(payload.items.map((i) => i.productId));
-    const changedProducts = stockRes.updatedProducts.filter((p) => touchedIds.has(p.id));
-
     try {
-      await completeSaleInFirestore(
-        tx,
-        changedProducts,
-        stockRes.movements,
-        payload.linkedCustomerOrderId
-      );
+      await completeSaleInFirestore(tx, [], [], payload.linkedCustomerOrderId);
     } catch (err) {
       return {
         ok: false,
@@ -524,7 +528,29 @@ export default function App() {
       });
     }
 
-    if (settings.autoOpenReceipt) {
+    const queueLabel = generateQueueNumber(todayCount);
+    const tickets = buildProductionTickets(
+      {
+        queueNumber: queueLabel,
+        tableNumber: payload.customerOrTable || 'Meja Kasir',
+        customerName: payload.customerOrTable || 'Pelanggan Kasir',
+        createdAt: nowIso,
+        items: payload.items,
+      },
+      products
+    );
+
+    if (tickets.length > 0) {
+      const dispatchResults = await Promise.all(
+        tickets.map((ticket) => dispatchStationTicket(ticket, settings, printerConnection))
+      );
+      setReceiptTx(null);
+      setProductionPrintJob({
+        tickets,
+        dispatchResults,
+        linkedTransaction: tx,
+      });
+    } else if (settings.autoOpenReceipt) {
       setReceiptTx(tx);
     }
 
@@ -534,13 +560,8 @@ export default function App() {
   const handleVoidTransaction = async (txId: string) => {
     const target = transactions.find((t) => t.id === txId);
     if (!target || target.status === 'voided') return;
-    const nowIso = new Date().toISOString();
-    const restored = applyVoidStockRestore(products, target, nowIso);
-    const touchedIds = new Set(target.items.map((i) => i.productId));
-    const changedProducts = restored.updatedProducts.filter((p) => touchedIds.has(p.id));
-
     try {
-      await voidTransactionInFirestore(txId, changedProducts, restored.movements);
+      await voidTransactionInFirestore(txId, [], []);
     } catch (err) {
       setFirestoreError(err instanceof Error ? err.message : 'Gagal membatalkan transaksi.');
     }
@@ -548,8 +569,7 @@ export default function App() {
 
   const handleSaveExpense = async (
     data: Omit<ExpenseEntry, 'id' | 'createdAt'>,
-    editingId?: string,
-    restockProductQty?: { productId: string; quantity: number }
+    editingId?: string
   ) => {
     const nowIso = new Date().toISOString();
     try {
@@ -565,23 +585,6 @@ export default function App() {
         id: generateId('exp'),
         createdAt: nowIso,
       };
-
-      if (restockProductQty && restockProductQty.quantity > 0) {
-        const res = applyManualStockAdjustment(
-          products,
-          restockProductQty.productId,
-          'restock',
-          restockProductQty.quantity,
-          `Belanja: ${data.title}`,
-          nowIso
-        );
-        const updatedProd = res.updatedProducts.find((p) => p.id === restockProductQty.productId);
-        if (!res.error && res.movement && updatedProd) {
-          await saveExpenseToFirestore(entry, { product: updatedProd, movement: res.movement });
-          return;
-        }
-      }
-
       await saveExpenseToFirestore(entry);
     } catch (err) {
       setFirestoreError(err instanceof Error ? err.message : 'Gagal menyimpan pengeluaran.');
@@ -638,6 +641,8 @@ export default function App() {
           isLoading={isLoadingFirestore}
           syncError={firestoreError}
           onSubmitCustomerOrder={handleSubmitCustomerOrder}
+          onSubmitPaymentProof={handleSubmitPaymentProof}
+          onExpireCustomerOrder={handleExpireCustomerOrder}
           onOpenPinModal={() => setIsPinModalOpen(true)}
         />
 
@@ -663,7 +668,6 @@ export default function App() {
         <Sidebar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
-          lowStockCount={lowStockCount}
           pendingOrdersCount={pendingCustomerOrders.length}
           printerConnection={printerConnection}
           storeName={settings.storeName}
@@ -756,23 +760,14 @@ export default function App() {
                   <ProductsView
                     products={products}
                     onSaveProduct={handleSaveProduct}
+                    onToggleAvailability={handleToggleProductAvailability}
                     onDeleteProduct={handleDeleteProduct}
-                  />
-                )}
-
-                {activeTab === 'stock' && (
-                  <StockView
-                    products={products}
-                    movements={stockMovements}
-                    onAdjustStock={handleAdjustStock}
-                    onGoToProducts={() => setActiveTab('products')}
                   />
                 )}
 
                 {activeTab === 'expenses' && (
                   <ExpensesView
                     expenses={expenses}
-                    products={products}
                     onSaveExpense={handleSaveExpense}
                     onDeleteExpense={handleDeleteExpense}
                   />

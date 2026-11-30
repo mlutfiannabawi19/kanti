@@ -1,5 +1,6 @@
 import type {
   CartItem,
+  CustomerOrderStatus,
   ExpenseCategory,
   ExpenseEntry,
   PaymentMethod,
@@ -247,6 +248,121 @@ export function calculateChange(total: number, paidAmount: number): {
   };
 }
 
+export function isProductAvailable(product: Pick<Product, 'isAvailable' | 'stock'>): boolean {
+  if (typeof product.isAvailable === 'boolean') {
+    return product.isAvailable;
+  }
+  if (typeof product.stock === 'number') {
+    return product.stock > 0;
+  }
+  return true;
+}
+
+export function sortProductsByAvailability(products: Product[]): Product[] {
+  const available: Product[] = [];
+  const unavailable: Product[] = [];
+  for (const product of products) {
+    if (isProductAvailable(product)) {
+      available.push(product);
+    } else {
+      unavailable.push(product);
+    }
+  }
+  return [...available, ...unavailable];
+}
+
+export function validateAvailableProducts(
+  products: Product[],
+  items: CartItem[]
+): { ok: boolean; error?: string } {
+  for (const item of items) {
+    const prod = products.find((p) => p.id === item.productId);
+    if (!prod) {
+      return { ok: false, error: `Menu "${item.name}" tidak ditemukan di katalog.` };
+    }
+    if (!isProductAvailable(prod)) {
+      return { ok: false, error: `Menu "${prod.name}" sedang kosong / habis.` };
+    }
+  }
+  return { ok: true };
+}
+
+export function clampPaymentTimeoutMinutes(minutes?: number): number {
+  const num = Math.round(Number(minutes) || 5);
+  return Math.max(1, Math.min(60, num));
+}
+
+export function computePaymentDeadline(createdAtIso: string, timeoutMinutes: number): string {
+  const start = new Date(createdAtIso);
+  const baseMs = Number.isNaN(start.getTime()) ? Date.now() : start.getTime();
+  const safeMinutes = clampPaymentTimeoutMinutes(timeoutMinutes);
+  return new Date(baseMs + safeMinutes * 60_000).toISOString();
+}
+
+export function getRemainingPaymentMs(expiredAtIso?: string, nowMs = Date.now()): number {
+  if (!expiredAtIso) return 0;
+  const targetMs = new Date(expiredAtIso).getTime();
+  if (Number.isNaN(targetMs)) return 0;
+  return Math.max(0, targetMs - nowMs);
+}
+
+export function formatCountdownMmSs(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function upsertCartItem(
+  cart: CartItem[],
+  product: Product,
+  delta = 1
+): CartItem[] {
+  if (delta > 0 && !isProductAvailable(product)) {
+    return cart;
+  }
+  const existing = cart.find((item) => item.productId === product.id);
+  if (!existing) {
+    if (delta <= 0) return cart;
+    return [
+      ...cart,
+      {
+        productId: product.id,
+        sku: product.sku,
+        name: product.name,
+        category: product.category,
+        price: product.price,
+        costPrice: product.costPrice,
+        unit: product.unit,
+        quantity: delta,
+      },
+    ];
+  }
+  const nextQty = existing.quantity + delta;
+  if (nextQty <= 0) {
+    return cart.filter((item) => item.productId !== product.id);
+  }
+  return cart.map((item) =>
+    item.productId === product.id ? { ...item, quantity: nextQty } : item
+  );
+}
+
+export function updateCartItemNote(
+  cart: CartItem[],
+  productId: string,
+  note: string
+): CartItem[] {
+  return cart.map((item) =>
+    item.productId === productId ? { ...item, note } : item
+  );
+}
+
+export function getCustomerOrderStepIndex(status: CustomerOrderStatus): 1 | 2 | 3 {
+  if (status === 'completed') return 3;
+  if (status === 'processing') return 2;
+  return 1;
+}
+
 export function applySaleStockDeduction(
   products: Product[],
   items: CartItem[],
@@ -271,7 +387,14 @@ export function applySaleStockDeduction(
         error: `Produk dengan ID ${productId} tidak ditemukan.`,
       };
     }
-    if (prod.stock < neededQty) {
+    if (!isProductAvailable(prod)) {
+      return {
+        updatedProducts: products,
+        movements: [],
+        error: `Menu "${prod.name}" sedang kosong / habis.`,
+      };
+    }
+    if (typeof prod.stock === 'number' && prod.stock < neededQty) {
       return {
         updatedProducts: products,
         movements: [],
@@ -283,7 +406,7 @@ export function applySaleStockDeduction(
   const movements: StockMovement[] = [];
   const updatedProducts = products.map((product) => {
     const needed = qtyByProductId.get(product.id);
-    if (!needed) return product;
+    if (!needed || typeof product.stock !== 'number') return product;
     const stockBefore = product.stock;
     const stockAfter = stockBefore - needed;
     movements.push({
@@ -323,7 +446,7 @@ export function applyVoidStockRestore(
   const movements: StockMovement[] = [];
   const updatedProducts = products.map((product) => {
     const restoreQty = qtyByProductId.get(product.id);
-    if (!restoreQty) return product;
+    if (!restoreQty || typeof product.stock !== 'number') return product;
     const stockBefore = product.stock;
     const stockAfter = stockBefore + restoreQty;
     movements.push({
@@ -371,7 +494,7 @@ export function applyManualStockAdjustment(
     return { updatedProducts: products, error: 'Jumlah penambahan atau pengurangan harus lebih dari 0.' };
   }
 
-  const stockBefore = target.stock;
+  const stockBefore = target.stock ?? 0;
   let stockAfter = stockBefore;
 
   if (mode === 'restock') {

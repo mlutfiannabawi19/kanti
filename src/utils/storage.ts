@@ -30,6 +30,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   bankName: '',
   bankAccountNumber: '',
   bankAccountHolder: '',
+  paymentTimeoutMinutes: 5,
   stationPrinterMode: 'browser',
   kitchenPrinter: {
     name: 'Printer Dapur Makanan',
