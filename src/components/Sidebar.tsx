@@ -17,6 +17,7 @@ interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   lowStockCount: number;
+  pendingOrdersCount: number;
   printerConnection: ThermalPrinterConnection | null;
   storeName: string;
   mobileOpen: boolean;
@@ -40,6 +41,7 @@ export function Sidebar({
   activeTab,
   onSelectTab,
   lowStockCount,
+  pendingOrdersCount,
   printerConnection,
   storeName,
   mobileOpen,
@@ -95,6 +97,14 @@ export function Sidebar({
                   <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span className="truncate">{item.label}</span>
                 </span>
+                {item.id === 'pos' && pendingOrdersCount > 0 && (
+                  <span
+                    aria-label={`${pendingOrdersCount} pesanan masuk`}
+                    className="font-mono text-xs tabular-nums text-[#FCD34D]"
+                  >
+                    {pendingOrdersCount}
+                  </span>
+                )}
                 {item.id === 'stock' && lowStockCount > 0 && (
                   <span
                     aria-label={`${lowStockCount} produk stok menipis`}
@@ -127,7 +137,7 @@ export function Sidebar({
 
         <div className="flex items-center gap-2 px-1 text-[11px] text-[#8FA497]">
           <Receipt className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate">Penyimpanan Lokal Browser</span>
+          <span className="truncate">Sinkron Real-Time Firestore</span>
         </div>
       </div>
     </div>

@@ -24,6 +24,25 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   receiptFooter: 'Terima kasih telah bersantap di Kantin Aminatul Jannah',
   paperWidth: '58mm',
   autoOpenReceipt: true,
+  bannerDataUrl: '',
+  cashierPin: '1234',
+  qrisImageDataUrl: '',
+  bankName: '',
+  bankAccountNumber: '',
+  bankAccountHolder: '',
+  stationPrinterMode: 'browser',
+  kitchenPrinter: {
+    name: 'Printer Dapur Makanan',
+    ipAddress: '',
+    port: 9100,
+    enabled: true,
+  },
+  drinkPrinter: {
+    name: 'Printer Station Minuman',
+    ipAddress: '',
+    port: 9100,
+    enabled: true,
+  },
 };
 
 export interface PersistedPosData {

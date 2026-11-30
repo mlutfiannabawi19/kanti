@@ -48,6 +48,7 @@ export interface CartItem {
   productId: string;
   sku: string;
   name: string;
+  category?: ProductCategory;
   price: number;
   costPrice: number;
   unit: string;
@@ -71,6 +72,24 @@ export interface SaleTransaction {
   cashierName: string;
   createdAt: string;
   status: 'completed' | 'voided';
+}
+
+export type CustomerOrderStatus = 'pending' | 'processing' | 'completed' | 'cancelled';
+
+export interface CustomerOrder {
+  id: string;
+  orderCode: string;
+  queueNumber: string;
+  customerName: string;
+  tableNumber: string;
+  note: string;
+  items: CartItem[];
+  total: number;
+  paymentMethod: PaymentMethod;
+  paymentConfirmedByCustomer?: boolean;
+  status: CustomerOrderStatus;
+  createdAt: string;
+  processedTransactionId?: string;
 }
 
 export type ExpenseCategory =
@@ -107,6 +126,15 @@ export interface ExpenseEntry {
 
 export type PaperWidth = '58mm' | '80mm';
 
+export type StationPrinterMode = 'browser' | 'ip_lan' | 'qz_tray' | 'rawbt';
+
+export interface StationPrinterConfig {
+  name: string;
+  ipAddress: string;
+  port: number;
+  enabled: boolean;
+}
+
 export interface StoreSettings {
   storeName: string;
   tagline: string;
@@ -117,6 +145,15 @@ export interface StoreSettings {
   receiptFooter: string;
   paperWidth: PaperWidth;
   autoOpenReceipt: boolean;
+  bannerDataUrl?: string;
+  cashierPin: string;
+  qrisImageDataUrl?: string;
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountHolder: string;
+  stationPrinterMode: StationPrinterMode;
+  kitchenPrinter: StationPrinterConfig;
+  drinkPrinter: StationPrinterConfig;
 }
 
 export type NavTab = 'pos' | 'products' | 'stock' | 'expenses' | 'reports' | 'settings';

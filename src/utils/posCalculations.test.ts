@@ -9,8 +9,20 @@ import {
   calculateChange,
   computeMonthlyFinancialReport,
   formatRupiah,
+  generateCustomerOrderCode,
+  generateQueueNumber,
+  parseTableFromSearch,
+  splitItemsByKitchenStation,
+  stripUndefined,
+  verifyCashierPin,
 } from './posCalculations';
-import { buildEscPosReceiptBytes, formatReceiptLines } from './thermalPrinter';
+import {
+  buildEscPosProductionTicketBytes,
+  buildEscPosReceiptBytes,
+  buildProductionTickets,
+  formatProductionTicketLines,
+  formatReceiptLines,
+} from './thermalPrinter';
 import type { ExpenseEntry, Product, SaleTransaction, StoreSettings } from '../types/pos';
 
 const sampleProducts: Product[] = [
@@ -54,6 +66,25 @@ const sampleSettings: StoreSettings = {
   receiptFooter: 'Terima kasih',
   paperWidth: '58mm',
   autoOpenReceipt: true,
+  bannerDataUrl: '',
+  cashierPin: '1234',
+  qrisImageDataUrl: '',
+  bankName: 'BRI',
+  bankAccountNumber: '1234567890',
+  bankAccountHolder: 'Kantin Aminatul Jannah',
+  stationPrinterMode: 'browser',
+  kitchenPrinter: {
+    name: 'Printer Dapur Makanan',
+    ipAddress: '',
+    port: 9100,
+    enabled: true,
+  },
+  drinkPrinter: {
+    name: 'Printer Station Minuman',
+    ipAddress: '',
+    port: 9100,
+    enabled: true,
+  },
 };
 
 test('formatRupiah formats Indonesian currency accurately', () => {
@@ -348,3 +379,127 @@ test('thermal printer ESC/POS receipt builder outputs valid commands and 32-col 
   assert.ok(decoded.includes('Kantin Aminatul Jannah'));
   assert.ok(decoded.includes('Nasi Liwet Pegunungan'));
 });
+
+test('verifyCashierPin, generateCustomerOrderCode, and stripUndefined work accurately', () => {
+  assert.equal(verifyCashierPin('1234', '1234'), true);
+  assert.equal(verifyCashierPin(' 1234 ', undefined), true);
+  assert.equal(verifyCashierPin('9999', '1234'), false);
+  assert.equal(verifyCashierPin('5678', '5678'), true);
+
+  const code = generateCustomerOrderCode(new Date('2026-11-30T10:00:00'), 2);
+  assert.equal(code, 'ORD-1130-003');
+
+  const cleaned = stripUndefined({ a: 1, b: undefined, c: 'ok', d: '' });
+  assert.deepEqual(cleaned, { a: 1, c: 'ok', d: '' });
+  assert.equal('b' in cleaned, false);
+});
+
+test('parseTableFromSearch detects QR table parameter and locks table number cleanly', () => {
+  assert.deepEqual(parseTableFromSearch('?meja=1'), {
+    tableNumber: 'Meja 1',
+    isLockedFromQr: true,
+  });
+  assert.deepEqual(parseTableFromSearch('?meja=VIP-1'), {
+    tableNumber: 'Meja VIP-1',
+    isLockedFromQr: true,
+  });
+  assert.deepEqual(parseTableFromSearch('?meja=Meja+4'), {
+    tableNumber: 'Meja 4',
+    isLockedFromQr: true,
+  });
+  assert.deepEqual(parseTableFromSearch(''), {
+    tableNumber: '',
+    isLockedFromQr: false,
+  });
+});
+
+test('generateQueueNumber creates sequential daily queue identifiers', () => {
+  assert.equal(generateQueueNumber(0), 'A-001');
+  assert.equal(generateQueueNumber(9), 'A-010');
+});
+
+test('splitItemsByKitchenStation and buildProductionTickets split food vs drinks cleanly without prices', () => {
+  const mixedItems = [
+    {
+      productId: 'p1',
+      sku: 'MKN-001',
+      name: 'Nasi Liwet Pegunungan',
+      category: 'Makanan' as const,
+      price: 25000,
+      costPrice: 14000,
+      unit: 'Porsi',
+      quantity: 2,
+      note: 'Sambal dipisah',
+    },
+    {
+      productId: 'p2',
+      sku: 'MNM-002',
+      name: 'Teh Tarik Hangat',
+      category: 'Minuman' as const,
+      price: 12000,
+      costPrice: 5000,
+      unit: 'Gelas',
+      quantity: 3,
+    },
+  ];
+
+  const split = splitItemsByKitchenStation(mixedItems, sampleProducts);
+  assert.equal(split.kitchenItems.length, 1);
+  assert.equal(split.drinkItems.length, 1);
+
+  const tickets = buildProductionTickets(
+    {
+      queueNumber: 'A-007',
+      tableNumber: 'Meja 3',
+      customerName: 'Ibu Aminah',
+      createdAt: '2026-11-30T14:25:00',
+      note: 'Antar bersamaan',
+      items: mixedItems,
+    },
+    sampleProducts
+  );
+  assert.equal(tickets.length, 2);
+  assert.equal(tickets[0].title, 'TIKET DAPUR - MAKANAN');
+  assert.equal(tickets[1].title, 'TIKET BAR - MINUMAN');
+
+  const kitchenLines = formatProductionTicketLines(tickets[0], '58mm');
+  assert.ok(kitchenLines.some((l) => l.includes('TIKET DAPUR - MAKANAN')));
+  assert.ok(kitchenLines.some((l) => l.includes('A-007')));
+  assert.ok(kitchenLines.some((l) => l.includes('Meja 3')));
+  assert.ok(kitchenLines.some((l) => l.includes('Ibu Aminah')));
+  assert.ok(kitchenLines.some((l) => l.includes('2x Nasi Liwet Pegunungan')));
+  assert.ok(kitchenLines.every((l) => !l.includes('Rp')));
+
+  const escBytes = buildEscPosProductionTicketBytes(tickets[1], '58mm');
+  const decoded = new TextDecoder().decode(escBytes);
+  assert.ok(decoded.includes('TIKET BAR - MINUMAN'));
+  assert.ok(decoded.includes('3x Teh Tarik Hangat'));
+
+  // Food-only generates 1 ticket; Drink-only generates 1 ticket
+  const foodOnly = buildProductionTickets(
+    {
+      queueNumber: 'A-008',
+      tableNumber: 'Meja 1',
+      customerName: 'Budi',
+      createdAt: '2026-11-30T14:30:00',
+      items: [mixedItems[0]],
+    },
+    sampleProducts
+  );
+  assert.equal(foodOnly.length, 1);
+  assert.equal(foodOnly[0].station, 'kitchen');
+
+  const drinkOnly = buildProductionTickets(
+    {
+      queueNumber: 'A-009',
+      tableNumber: 'Meja 2',
+      customerName: 'Siti',
+      createdAt: '2026-11-30T14:35:00',
+      items: [mixedItems[1]],
+    },
+    sampleProducts
+  );
+  assert.equal(drinkOnly.length, 1);
+  assert.equal(drinkOnly[0].station, 'drink');
+});
+

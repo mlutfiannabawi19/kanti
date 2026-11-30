@@ -7,6 +7,7 @@ import {
   type ProductCategory,
 } from '../types/pos';
 import { formatRupiah, generateSku } from '../utils/posCalculations';
+import { compressProductImage } from '../utils/imageCompression';
 
 interface ProductsViewProps {
   products: Product[];
@@ -28,33 +29,6 @@ interface ProductFormState {
   unit: string;
   isActive: boolean;
   imageDataUrl: string;
-}
-
-function resizeImageToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 320;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
-      };
-      img.onerror = () => reject(new Error('Gagal memproses file gambar.'));
-      img.src = String(reader.result);
-    };
-    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
-    reader.readAsDataURL(file);
-  });
 }
 
 export function ProductsView({
@@ -132,7 +106,7 @@ export function ProductsView({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await resizeImageToDataUrl(file);
+      const dataUrl = await compressProductImage(file);
       setForm((prev) => ({ ...prev, imageDataUrl: dataUrl }));
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Gagal memuat foto.');
@@ -246,8 +220,8 @@ export function ProductsView({
             Belum Ada Produk
           </h3>
           <p className="mx-auto mt-1.5 max-w-md text-xs text-[#56635B] leading-relaxed">
-            Tambahkan menu makanan, minuman, atau paket rumah makan Anda. Data disimpan langsung di
-            perangkat ini tanpa data contoh.
+            Tambahkan menu makanan, minuman, atau paket rumah makan Anda. Data tersinkronisasi
+            otomatis secara real-time melalui Firebase Firestore ke semua perangkat.
           </p>
           <button
             type="button"

@@ -7,6 +7,7 @@ import {
   sendBytesToPrinter,
   type ThermalPrinterConnection,
 } from '../utils/thermalPrinter';
+import { printThermalReceipt } from '../utils/posLocalManager';
 
 interface ReceiptModalProps {
   transaction: SaleTransaction;
@@ -29,7 +30,7 @@ export function ReceiptModal({
   );
 
   const handleBrowserPrint = () => {
-    window.print();
+    printThermalReceipt(transaction, settings);
   };
 
   const handleEscPosPrint = async () => {

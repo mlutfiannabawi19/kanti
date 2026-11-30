@@ -1,5 +1,10 @@
-import type { PaperWidth, SaleTransaction, StoreSettings } from '../types/pos';
-import { formatDateTimeId, formatRupiah } from './posCalculations';
+import type { CartItem, PaperWidth, Product, SaleTransaction, StoreSettings } from '../types/pos';
+import {
+  formatClockTimeId,
+  formatDateTimeId,
+  formatRupiah,
+  splitItemsByKitchenStation,
+} from './posCalculations';
 
 const ESC = 0x1b;
 const GS = 0x1d;
@@ -122,6 +127,307 @@ export function buildEscPosReceiptBytes(
   out.push(GS, 0x56, 0x42, 0x03);
 
   return new Uint8Array(out);
+}
+
+export type ProductionTicketStation = 'kitchen' | 'drink';
+
+export interface ProductionTicketData {
+  station: ProductionTicketStation;
+  title: 'TIKET DAPUR - MAKANAN' | 'TIKET BAR - MINUMAN';
+  queueNumber: string;
+  tableNumber: string;
+  customerName: string;
+  createdAt: string;
+  orderNote?: string;
+  items: CartItem[];
+}
+
+export function buildProductionTickets(
+  input: {
+    queueNumber: string;
+    tableNumber: string;
+    customerName: string;
+    createdAt: string;
+    note?: string;
+    items: CartItem[];
+  },
+  products: Product[]
+): ProductionTicketData[] {
+  const { kitchenItems, drinkItems } = splitItemsByKitchenStation(input.items, products);
+  const tickets: ProductionTicketData[] = [];
+
+  if (kitchenItems.length > 0) {
+    tickets.push({
+      station: 'kitchen',
+      title: 'TIKET DAPUR - MAKANAN',
+      queueNumber: input.queueNumber,
+      tableNumber: input.tableNumber,
+      customerName: input.customerName,
+      createdAt: input.createdAt,
+      orderNote: input.note?.trim() || undefined,
+      items: kitchenItems,
+    });
+  }
+
+  if (drinkItems.length > 0) {
+    tickets.push({
+      station: 'drink',
+      title: 'TIKET BAR - MINUMAN',
+      queueNumber: input.queueNumber,
+      tableNumber: input.tableNumber,
+      customerName: input.customerName,
+      createdAt: input.createdAt,
+      orderNote: input.note?.trim() || undefined,
+      items: drinkItems,
+    });
+  }
+
+  return tickets;
+}
+
+export function formatProductionTicketLines(
+  ticket: ProductionTicketData,
+  paperWidth: PaperWidth
+): string[] {
+  const cols = getReceiptColumnWidth(paperWidth);
+  const divider = '='.repeat(cols);
+  const dashed = '-'.repeat(cols);
+  const lines: string[] = [];
+
+  lines.push(divider);
+  lines.push(ticket.title);
+  lines.push(divider);
+  lines.push(padLeftRight('Antrian', ticket.queueNumber, cols));
+  lines.push(padLeftRight('Meja', ticket.tableNumber || '-', cols));
+  lines.push(padLeftRight('Nama', ticket.customerName || 'Tamu', cols));
+  lines.push(padLeftRight('Jam', formatClockTimeId(ticket.createdAt), cols));
+  lines.push(dashed);
+
+  for (const item of ticket.items) {
+    lines.push(`${item.quantity}x ${item.name} (${item.unit})`);
+    if (item.note) {
+      lines.push(`   * Catatan: ${item.note}`);
+    }
+  }
+
+  if (ticket.orderNote) {
+    lines.push(dashed);
+    lines.push(`Catatan Meja: ${ticket.orderNote}`);
+  }
+  lines.push(divider);
+
+  return lines;
+}
+
+export function buildEscPosProductionTicketBytes(
+  ticket: ProductionTicketData,
+  paperWidth: PaperWidth
+): Uint8Array {
+  const cols = getReceiptColumnWidth(paperWidth);
+  const divider = '='.repeat(cols);
+  const dashed = '-'.repeat(cols);
+  const out: number[] = [];
+  const pushText = (s: string) => out.push(...encodeAsciiText(`${s}\n`));
+
+  out.push(ESC, 0x40);
+  out.push(ESC, 0x61, 0x01);
+  out.push(ESC, 0x45, 0x01);
+  out.push(GS, 0x21, 0x11);
+  pushText(ticket.title);
+  out.push(GS, 0x21, 0x00);
+  pushText(`ANTRIAN ${ticket.queueNumber} | ${ticket.tableNumber}`);
+  out.push(ESC, 0x45, 0x00);
+
+  out.push(ESC, 0x61, 0x00);
+  pushText(divider);
+  pushText(padLeftRight('Antrian', ticket.queueNumber, cols));
+  pushText(padLeftRight('Meja', ticket.tableNumber || '-', cols));
+  pushText(padLeftRight('Atas Nama', ticket.customerName || 'Tamu', cols));
+  pushText(padLeftRight('Jam Pesan', formatClockTimeId(ticket.createdAt), cols));
+  pushText(dashed);
+
+  // Double height for kitchen/bar item lines so chefs/baristas can read effortlessly
+  out.push(ESC, 0x45, 0x01);
+  out.push(GS, 0x21, 0x01);
+  for (const item of ticket.items) {
+    pushText(`${item.quantity}x ${item.name}`);
+    if (item.note) {
+      out.push(GS, 0x21, 0x00);
+      pushText(`   Catatan: ${item.note}`);
+      out.push(GS, 0x21, 0x01);
+    }
+  }
+  out.push(GS, 0x21, 0x00);
+  out.push(ESC, 0x45, 0x00);
+
+  if (ticket.orderNote) {
+    pushText(dashed);
+    pushText(`CATATAN PESANAN: ${ticket.orderNote}`);
+  }
+  pushText(divider);
+  pushText('');
+  pushText('');
+  out.push(GS, 0x56, 0x42, 0x03);
+
+  return new Uint8Array(out);
+}
+
+export function buildRawBtPrintUri(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 =
+    typeof btoa === 'function'
+      ? btoa(binary)
+      : Buffer.from(bytes).toString('base64');
+  return `rawbt:base64,${b64}`;
+}
+
+export interface StationDispatchResult {
+  station: ProductionTicketStation;
+  ok: boolean;
+  channel: string;
+  message: string;
+  rawBtUri?: string;
+}
+
+export async function dispatchStationTicket(
+  ticket: ProductionTicketData,
+  settings: StoreSettings,
+  usbBtFallback?: ThermalPrinterConnection | null
+): Promise<StationDispatchResult> {
+  const printerCfg = ticket.station === 'kitchen' ? settings.kitchenPrinter : settings.drinkPrinter;
+  const bytes = buildEscPosProductionTicketBytes(ticket, settings.paperWidth);
+  const rawBtUri = buildRawBtPrintUri(bytes);
+
+  if (!printerCfg.enabled) {
+    return {
+      station: ticket.station,
+      ok: false,
+      channel: 'disabled',
+      message: `${printerCfg.name} dinonaktifkan di Pengaturan.`,
+      rawBtUri,
+    };
+  }
+
+  if (settings.stationPrinterMode === 'rawbt') {
+    return {
+      station: ticket.station,
+      ok: true,
+      channel: 'rawbt',
+      message: `Siap dikirim ke RawBT (${printerCfg.name}).`,
+      rawBtUri,
+    };
+  }
+
+  if (settings.stationPrinterMode === 'qz_tray') {
+    const qz = typeof window !== 'undefined' ? (window as unknown as { qz?: {
+      websocket: { isActive(): boolean; connect(): Promise<void> };
+      configs: { create(printer: string): unknown };
+      print(config: unknown, data: unknown[]): Promise<void>;
+    } }).qz : undefined;
+
+    if (qz) {
+      try {
+        if (!qz.websocket.isActive()) {
+          await qz.websocket.connect();
+        }
+        const cfg = qz.configs.create(printerCfg.name);
+        const b64 = rawBtUri.replace(/^rawbt:base64,/, '');
+        await qz.print(cfg, [{ type: 'raw', format: 'base64', data: b64 }]);
+        return {
+          station: ticket.station,
+          ok: true,
+          channel: 'qz_tray',
+          message: `Terkirim ke QZ Tray (${printerCfg.name}).`,
+          rawBtUri,
+        };
+      } catch (err) {
+        return {
+          station: ticket.station,
+          ok: false,
+          channel: 'qz_tray',
+          message: err instanceof Error ? err.message : `Gagal kirim ke QZ Tray (${printerCfg.name}). Gunakan cetak browser.`,
+          rawBtUri,
+        };
+      }
+    }
+    return {
+      station: ticket.station,
+      ok: false,
+      channel: 'qz_tray',
+      message: `QZ Tray tidak terdeteksi di browser. Gunakan cetak thermal browser untuk ${printerCfg.name}.`,
+      rawBtUri,
+    };
+  }
+
+  if (settings.stationPrinterMode === 'ip_lan' && printerCfg.ipAddress.trim()) {
+    const ip = printerCfg.ipAddress.trim();
+    const port = printerCfg.port || 9100;
+    const targetUrl = ip.startsWith('http://') || ip.startsWith('https://')
+      ? ip
+      : `http://${ip}:${port}/print`;
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: new Blob([bytes.slice().buffer]),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        return {
+          station: ticket.station,
+          ok: true,
+          channel: 'ip_lan',
+          message: `Terkirim ke ${printerCfg.name} (${ip}:${port}).`,
+          rawBtUri,
+        };
+      }
+      return {
+        station: ticket.station,
+        ok: false,
+        channel: 'ip_lan',
+        message: `Printer IP ${ip}:${port} merespons status ${res.status}. Gunakan cetak browser sebagai cadangan.`,
+        rawBtUri,
+      };
+    } catch {
+      return {
+        station: ticket.station,
+        ok: false,
+        channel: 'ip_lan',
+        message: `Relay/IP ${ip}:${port} tidak terjangkau langsung dari browser. Gunakan cetak thermal browser atau relay lokal.`,
+        rawBtUri,
+      };
+    }
+  }
+
+  if (usbBtFallback) {
+    try {
+      await sendBytesToPrinter(usbBtFallback, bytes);
+      return {
+        station: ticket.station,
+        ok: true,
+        channel: usbBtFallback.kind,
+        message: `Terkirim ke ${usbBtFallback.label}.`,
+        rawBtUri,
+      };
+    } catch {
+      // Fallback below
+    }
+  }
+
+  return {
+    station: ticket.station,
+    ok: true,
+    channel: 'browser',
+    message: `Siap cetak thermal 58mm/80mm untuk ${printerCfg.name}.`,
+    rawBtUri,
+  };
 }
 
 // Browser Web Serial & Web Bluetooth minimal type facades

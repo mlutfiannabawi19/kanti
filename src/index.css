@@ -61,4 +61,9 @@
     font-size: 11px !important;
     line-height: 1.4 !important;
   }
+
+  .print-page-break {
+    break-after: page;
+    page-break-after: always;
+  }
 }

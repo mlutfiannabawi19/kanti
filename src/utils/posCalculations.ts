@@ -90,6 +90,14 @@ export function formatMonthLabelId(yearMonth: string): string {
   return `${monthNames[idx]} ${y}`;
 }
 
+export function formatClockTimeId(isoString: string): string {
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return isoString;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 export function generateId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
@@ -109,10 +117,78 @@ export function generateSku(category: string, existingCount: number): string {
   return `${prefix}-${String(existingCount + 1).padStart(3, '0')}`;
 }
 
+export const DEFAULT_BANNER_URL = '/src/assets/images/mountain_kantin_hero_1795724225332.jpg';
+
 export function generateInvoiceNumber(date: Date, existingCountToday: number): string {
   const dateKey = getLocalDateKey(date).replace(/-/g, '');
   const seq = String(existingCountToday + 1).padStart(4, '0');
   return `KAJ-${dateKey}-${seq}`;
+}
+
+export function generateCustomerOrderCode(date: Date, existingCountToday: number): string {
+  const mmdd = getLocalDateKey(date).slice(5).replace('-', '');
+  const seq = String(existingCountToday + 1).padStart(3, '0');
+  return `ORD-${mmdd}-${seq}`;
+}
+
+export function generateQueueNumber(existingCountToday: number): string {
+  const seq = String(Math.max(0, existingCountToday) + 1).padStart(3, '0');
+  return `A-${seq}`;
+}
+
+export function parseTableFromSearch(search: string): {
+  tableNumber: string;
+  isLockedFromQr: boolean;
+} {
+  if (!search) {
+    return { tableNumber: '', isLockedFromQr: false };
+  }
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  const raw = (params.get('meja') || '').trim();
+  if (!raw) {
+    return { tableNumber: '', isLockedFromQr: false };
+  }
+  const normalized = /^meja\b/i.test(raw) ? raw.replace(/^meja\s*/i, 'Meja ') : `Meja ${raw}`;
+  return {
+    tableNumber: normalized,
+    isLockedFromQr: true,
+  };
+}
+
+export function splitItemsByKitchenStation(
+  items: CartItem[],
+  products: Product[]
+): { kitchenItems: CartItem[]; drinkItems: CartItem[] } {
+  const categoryByProductId = new Map(products.map((p) => [p.id, p.category]));
+  const kitchenItems: CartItem[] = [];
+  const drinkItems: CartItem[] = [];
+
+  for (const item of items) {
+    const category = item.category ?? categoryByProductId.get(item.productId) ?? 'Makanan';
+    const enriched: CartItem = { ...item, category };
+    if (category === 'Minuman') {
+      drinkItems.push(enriched);
+    } else {
+      kitchenItems.push(enriched);
+    }
+  }
+
+  return { kitchenItems, drinkItems };
+}
+
+export function verifyCashierPin(inputPin: string, configuredPin?: string): boolean {
+  const expected = (configuredPin ?? '1234').trim() || '1234';
+  return inputPin.trim() === expected;
+}
+
+export function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
+  const clean: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      clean[key] = value;
+    }
+  }
+  return clean as T;
 }
 
 export interface CartTotals {
