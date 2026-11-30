@@ -16,6 +16,9 @@ import {
   generateQueueNumber,
   getCustomerOrderStepIndex,
   getRemainingPaymentMs,
+  isCustomerOrderExpired,
+  isCustomerOrderPaid,
+  isCustomerOrderWaitingCashier,
   isProductAvailable,
   parseTableFromSearch,
   sortProductsByAvailability,
@@ -607,10 +610,17 @@ test('upsertCartItem, updateCartItemNote, and getCustomerOrderStepIndex support 
   cart = upsertCartItem(cart, availableProd, -3);
   assert.equal(cart.length, 0);
 
+  assert.equal(getCustomerOrderStepIndex('menunggu_konfirmasi'), 1);
   assert.equal(getCustomerOrderStepIndex('pending'), 1);
   assert.equal(getCustomerOrderStepIndex('processing'), 2);
   assert.equal(getCustomerOrderStepIndex('completed'), 3);
+
+  assert.equal(isCustomerOrderPaid({ paymentStatus: 'paid', status: 'menunggu_konfirmasi' }), true);
+  assert.equal(isCustomerOrderPaid({ paymentStatus: 'pending', status: 'awaiting_payment' }), false);
+  assert.equal(isCustomerOrderWaitingCashier({ status: 'menunggu_konfirmasi' }), true);
+  assert.equal(isCustomerOrderExpired({ paymentStatus: 'hangus', status: 'hangus' }), true);
 });
+
 
 
 

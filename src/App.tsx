@@ -14,6 +14,7 @@ import type {
   CartItem,
   CustomerOrder,
   ExpenseEntry,
+  MidtransVaBank,
   NavTab,
   PaymentMethod,
   Product,
@@ -32,9 +33,9 @@ import {
   saveExpenseToFirestore,
   saveProductToFirestore,
   saveStoreSettingsToFirestore,
-  submitCustomerPaymentProofInFirestore,
   subscribeToFirestoreData,
   toggleProductAvailabilityInFirestore,
+  updateCustomerOrderMidtransDataInFirestore,
   updateCustomerOrderStatusInFirestore,
   voidTransactionInFirestore,
 } from './utils/firebase';
@@ -48,6 +49,7 @@ import {
   generateInvoiceNumber,
   generateQueueNumber,
   getLocalDateKey,
+  isCustomerOrderWaitingCashier,
   isProductAvailable,
   parseTableFromSearch,
   validateAvailableProducts,
@@ -68,7 +70,7 @@ const CASHIER_SESSION_KEY = 'kaj_cashier_unlocked_v1';
 const SESSION_ORDERS_KEY = 'kaj_customer_order_ids_v1';
 
 const TAB_TITLES: Record<NavTab, { title: string; subtitle: string }> = {
-  pos: { title: 'Kasir POS', subtitle: 'Layanan pemesanan, verifikasi bukti bayar & cetak dapur' },
+  pos: { title: 'Kasir POS', subtitle: 'Antrian lunas otomatis Midtrans, kasir manual & cetak dapur' },
   products: { title: 'Kelola Menu', subtitle: 'Daftar menu, harga jual, modal HPP & status Tersedia/Habis' },
   expenses: { title: 'Belanja & Pengeluaran', subtitle: 'Catat belanja bahan dan biaya operasional' },
   reports: { title: 'Laporan Keuangan Bulanan', subtitle: 'Ringkasan omzet, pengeluaran, dan laba bersih admin' },
@@ -148,7 +150,7 @@ export default function App() {
 
   useEffect(() => {
     const pendingIds = new Set(
-      customerOrders.filter((o) => o.status === 'pending').map((o) => o.id)
+      customerOrders.filter((o) => isCustomerOrderWaitingCashier(o)).map((o) => o.id)
     );
     if (prevPendingIdsRef.current === null) {
       if (!isLoadingFirestore) {
@@ -189,7 +191,7 @@ export default function App() {
   };
 
   const pendingCustomerOrders = useMemo(
-    () => customerOrders.filter((o) => o.status === 'pending'),
+    () => customerOrders.filter((o) => isCustomerOrderWaitingCashier(o)),
     [customerOrders]
   );
 
@@ -198,7 +200,7 @@ export default function App() {
       customerOrders.filter(
         (o) =>
           o.status === 'awaiting_payment' ||
-          o.status === 'pending' ||
+          isCustomerOrderWaitingCashier(o) ||
           o.status === 'processing'
       ),
     [customerOrders]
@@ -214,7 +216,8 @@ export default function App() {
     customerName: string;
     tableNumber: string;
     note: string;
-    paymentMethod: PaymentMethod;
+    paymentMethod: Exclude<PaymentMethod, 'Tunai'>;
+    bank?: MidtransVaBank;
     items: CartItem[];
     total: number;
   }): Promise<{ ok: boolean; order?: CustomerOrder; error?: string }> => {
@@ -228,16 +231,21 @@ export default function App() {
     const todayKey = getLocalDateKey(now);
     const todayCount = customerOrders.filter((o) => getLocalDateKey(o.createdAt) === todayKey).length;
     const expiredAt = computePaymentDeadline(nowIso, settings.paymentTimeoutMinutes);
+    const orderId = generateId('ord');
+    const chosenBank: MidtransVaBank | undefined =
+      payload.paymentMethod === 'Transfer' ? payload.bank || 'bca' : undefined;
 
     const order: CustomerOrder = {
-      id: generateId('ord'),
+      id: orderId,
       orderCode: generateCustomerOrderCode(now, todayCount),
       queueNumber: generateQueueNumber(todayCount),
       customerName: payload.customerName,
       tableNumber: payload.tableNumber,
       note: payload.note,
       paymentMethod: payload.paymentMethod,
-      paymentConfirmedByCustomer: false,
+      paymentStatus: 'pending',
+      midtransOrderId: orderId,
+      midtransVaBank: chosenBank,
       items: payload.items,
       total: payload.total,
       expiredAt,
@@ -247,6 +255,57 @@ export default function App() {
 
     try {
       await createCustomerOrderInFirestore(order);
+
+      const response = await fetch('/api/create-transaction', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: order.id,
+          grossAmount: order.total,
+          paymentMethod: payload.paymentMethod,
+          bank: chosenBank,
+          customerName: order.customerName,
+          tableNumber: order.tableNumber,
+          timeoutMinutes: settings.paymentTimeoutMinutes,
+          items: order.items.map((item) => ({
+            id: item.productId,
+            name: item.name,
+            price: item.price,
+            quantity: item.quantity,
+          })),
+        }),
+      });
+
+      const chargeJson = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        qrUrl?: string;
+        vaNumber?: string;
+        vaBank?: string;
+        transactionStatus?: string;
+      };
+
+      if (!response.ok || !chargeJson.ok) {
+        await updateCustomerOrderStatusInFirestore(order.id, 'cancelled').catch(() => {});
+        return {
+          ok: false,
+          error:
+            chargeJson.error ||
+            'Gagal menghubungkan ke sistem pembayaran Midtrans. Silakan coba lagi.',
+        };
+      }
+
+      const midtransData = {
+        midtransOrderId: order.id,
+        midtransQrUrl: chargeJson.qrUrl,
+        midtransVaNumber: chargeJson.vaNumber,
+        midtransVaBank: chargeJson.vaBank || chosenBank,
+        midtransTransactionStatus: chargeJson.transactionStatus || 'pending',
+      };
+
+      await updateCustomerOrderMidtransDataInFirestore(order.id, midtransData);
+      const enrichedOrder: CustomerOrder = { ...order, ...midtransData };
+
       setSessionOrderIds((prev) => {
         const next = [order.id, ...prev].slice(0, 10);
         if (typeof window !== 'undefined' && window.sessionStorage) {
@@ -254,30 +313,16 @@ export default function App() {
         }
         return next;
       });
-      return { ok: true, order };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Gagal membuat pesanan ke Firestore.',
-      };
-    }
-  };
 
-  const handleSubmitPaymentProof = async (
-    orderId: string,
-    proofDataUrl: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      await submitCustomerPaymentProofInFirestore(
-        orderId,
-        proofDataUrl,
-        new Date().toISOString()
-      );
-      return { ok: true };
+      return { ok: true, order: enrichedOrder };
     } catch (err) {
+      await updateCustomerOrderStatusInFirestore(order.id, 'cancelled').catch(() => {});
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Gagal mengirim bukti pembayaran.',
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memproses pesanan & pembayaran Midtrans.',
       };
     }
   };
@@ -641,7 +686,6 @@ export default function App() {
           isLoading={isLoadingFirestore}
           syncError={firestoreError}
           onSubmitCustomerOrder={handleSubmitCustomerOrder}
-          onSubmitPaymentProof={handleSubmitPaymentProof}
           onExpireCustomerOrder={handleExpireCustomerOrder}
           onOpenPinModal={() => setIsPinModalOpen(true)}
         />

@@ -1,5 +1,6 @@
 import type {
   CartItem,
+  CustomerOrder,
   CustomerOrderStatus,
   ExpenseCategory,
   ExpenseEntry,
@@ -361,6 +362,35 @@ export function getCustomerOrderStepIndex(status: CustomerOrderStatus): 1 | 2 | 
   if (status === 'completed') return 3;
   if (status === 'processing') return 2;
   return 1;
+}
+
+export function isCustomerOrderPaid(
+  order: Pick<CustomerOrder, 'paymentStatus' | 'status'>
+): boolean {
+  return (
+    order.paymentStatus === 'paid' ||
+    order.status === 'menunggu_konfirmasi' ||
+    order.status === 'pending' ||
+    order.status === 'processing' ||
+    order.status === 'completed'
+  );
+}
+
+export function isCustomerOrderWaitingCashier(
+  order: Pick<CustomerOrder, 'paymentStatus' | 'status'>
+): boolean {
+  return order.status === 'menunggu_konfirmasi' || order.status === 'pending';
+}
+
+export function isCustomerOrderExpired(
+  order: Pick<CustomerOrder, 'paymentStatus' | 'status'>
+): boolean {
+  return (
+    order.paymentStatus === 'hangus' ||
+    order.status === 'hangus' ||
+    order.status === 'expired' ||
+    order.status === 'cancelled'
+  );
 }
 
 export function applySaleStockDeduction(

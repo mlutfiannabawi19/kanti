@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -11,7 +12,6 @@ import {
   Cookie,
   Copy,
   Download,
-  ImagePlus,
   Landmark,
   Lock,
   MapPin,
@@ -33,12 +33,12 @@ import {
   type CartItem,
   type CustomerOrder,
   type CustomerOrderStatus,
+  type MidtransVaBank,
   type PaymentMethod,
   type Product,
   type ProductCategory,
   type StoreSettings,
 } from '../types/pos';
-import { compressPaymentProofImage } from '../utils/imageCompression';
 import {
   calculateCartTotals,
   clampPaymentTimeoutMinutes,
@@ -49,13 +49,15 @@ import {
   formatRupiah,
   getCustomerOrderStepIndex,
   getRemainingPaymentMs,
+  isCustomerOrderExpired,
+  isCustomerOrderPaid,
   isProductAvailable,
   sortProductsByAvailability,
   updateCartItemNote,
   upsertCartItem,
 } from '../utils/posCalculations';
 
-export type CustomerFlowStep = 'menu' | 'checkout' | 'payment' | 'status';
+export type CustomerFlowStep = 'menu' | 'checkout' | 'payment' | 'success' | 'status';
 
 interface CustomerViewProps {
   products: Product[];
@@ -69,14 +71,11 @@ interface CustomerViewProps {
     customerName: string;
     tableNumber: string;
     note: string;
-    paymentMethod: PaymentMethod;
+    paymentMethod: Exclude<PaymentMethod, 'Tunai'>;
+    bank?: MidtransVaBank;
     items: CartItem[];
     total: number;
   }) => Promise<{ ok: boolean; order?: CustomerOrder; error?: string }>;
-  onSubmitPaymentProof: (
-    orderId: string,
-    proofDataUrl: string
-  ) => Promise<{ ok: boolean; error?: string }>;
   onExpireCustomerOrder: (orderId: string) => Promise<void>;
   onOpenPinModal: () => void;
 }
@@ -89,7 +88,13 @@ const CUSTOMER_PAYMENT_OPTIONS: Array<{
   icon: typeof QrCode;
 }> = [
   { method: 'QRIS', label: 'QRIS', icon: QrCode },
-  { method: 'Transfer', label: 'Transfer Bank', icon: Landmark },
+  { method: 'Transfer', label: 'Transfer Bank (VA)', icon: Landmark },
+];
+
+const VA_BANK_OPTIONS: Array<{ code: MidtransVaBank; label: string }> = [
+  { code: 'bca', label: 'BCA Virtual Account' },
+  { code: 'bni', label: 'BNI Virtual Account' },
+  { code: 'bri', label: 'BRI Virtual Account' },
 ];
 
 function CategoryGlyph({
@@ -129,6 +134,7 @@ function getOrderStatusMeta(status: CustomerOrderStatus) {
         textClass: 'text-[#15803D]',
         icon: CheckCircle2,
       };
+    case 'hangus':
     case 'expired':
       return {
         label: 'Hangus / Dibatalkan',
@@ -141,11 +147,13 @@ function getOrderStatusMeta(status: CustomerOrderStatus) {
         textClass: 'text-[#B91C1C]',
         icon: AlertTriangle,
       };
+    case 'menunggu_konfirmasi':
+    case 'pending':
     default:
       return {
-        label: 'Menunggu Verifikasi Kasir',
-        textClass: 'text-[#B45309]',
-        icon: Clock,
+        label: 'Menunggu Konfirmasi Kasir',
+        textClass: 'text-[#15803D]',
+        icon: CheckCircle2,
       };
   }
 }
@@ -175,10 +183,28 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function downloadDataUrlImage(dataUrl: string, filename: string) {
+async function downloadQrImageUrl(imageUrl: string, filename: string) {
+  try {
+    const response = await fetch(imageUrl);
+    if (response.ok) {
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+      return;
+    }
+  } catch {
+    // Fallback to direct anchor download below if CORS restricts fetch
+  }
   const link = document.createElement('a');
-  link.href = dataUrl;
+  link.href = imageUrl;
   link.download = filename;
+  link.rel = 'noopener noreferrer';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -193,7 +219,6 @@ export function CustomerView({
   isLoading,
   syncError,
   onSubmitCustomerOrder,
-  onSubmitPaymentProof,
   onExpireCustomerOrder,
   onOpenPinModal,
 }: CustomerViewProps) {
@@ -205,6 +230,7 @@ export function CustomerView({
   const [tableNumber, setTableNumber] = useState(tableFromQr);
   const [orderNote, setOrderNote] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<Exclude<PaymentMethod, 'Tunai'>>('QRIS');
+  const [selectedVaBank, setSelectedVaBank] = useState<MidtransVaBank>('bca');
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -212,10 +238,6 @@ export function CustomerView({
   const [detailQty, setDetailQty] = useState(1);
 
   const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
-  const [proofDataUrl, setProofDataUrl] = useState<string>('');
-  const [uploadingProof, setUploadingProof] = useState(false);
-  const [submittingProof, setSubmittingProof] = useState(false);
-  const [proofError, setProofError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'amount' | 'account' | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const expiredSentIdsRef = useRef<Set<string>>(new Set());
@@ -232,14 +254,16 @@ export function CustomerView({
   }, [recentSessionOrders, focusedOrderId]);
 
   useEffect(() => {
-    if (
-      step === 'payment' &&
-      focusedOrder &&
-      (focusedOrder.status === 'pending' ||
+    if (!focusedOrder) return;
+    if (step === 'payment') {
+      if (isCustomerOrderPaid(focusedOrder)) {
+        setStep('success');
+      } else if (
         focusedOrder.status === 'processing' ||
-        focusedOrder.status === 'completed')
-    ) {
-      setStep('status');
+        focusedOrder.status === 'completed'
+      ) {
+        setStep('status');
+      }
     }
   }, [step, focusedOrder]);
 
@@ -342,15 +366,11 @@ export function CustomerView({
 
   const openOrderPage = (order: CustomerOrder) => {
     setFocusedOrderId(order.id);
-    setProofDataUrl('');
-    setProofError(null);
     setNowMs(Date.now());
-    if (
-      order.status === 'pending' ||
-      order.status === 'processing' ||
-      order.status === 'completed'
-    ) {
+    if (order.status === 'processing' || order.status === 'completed') {
       setStep('status');
+    } else if (isCustomerOrderPaid(order)) {
+      setStep('success');
     } else {
       setStep('payment');
     }
@@ -381,6 +401,7 @@ export function CustomerView({
       tableNumber: effectiveTableNumber,
       note: orderNote.trim(),
       paymentMethod,
+      bank: paymentMethod === 'Transfer' ? selectedVaBank : undefined,
       items: cart,
       total: totals.total,
     });
@@ -393,44 +414,9 @@ export function CustomerView({
 
     setCart([]);
     setOrderNote('');
-    setProofDataUrl('');
-    setProofError(null);
     setFocusedOrderId(res.order.id);
     setNowMs(Date.now());
     setStep('payment');
-  };
-
-  const handleUploadProofFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setProofError(null);
-    setUploadingProof(true);
-    try {
-      const compressed = await compressPaymentProofImage(file);
-      setProofDataUrl(compressed);
-    } catch (err) {
-      setProofError(err instanceof Error ? err.message : 'Gagal membaca file bukti pembayaran.');
-    } finally {
-      setUploadingProof(false);
-      e.target.value = '';
-    }
-  };
-
-  const handleConfirmProofSubmit = async () => {
-    if (!focusedOrder || !proofDataUrl) {
-      setProofError('Silakan unggah screenshot bukti pembayaran terlebih dahulu.');
-      return;
-    }
-    setProofError(null);
-    setSubmittingProof(true);
-    const res = await onSubmitPaymentProof(focusedOrder.id, proofDataUrl);
-    setSubmittingProof(false);
-    if (!res.ok) {
-      setProofError(res.error || 'Gagal mengirim bukti pembayaran.');
-      return;
-    }
-    setProofDataUrl('');
-    setStep('status');
   };
 
   const handleReorderExpired = (expiredOrder: CustomerOrder) => {
@@ -448,9 +434,14 @@ export function CustomerView({
     if (expiredOrder.paymentMethod === 'QRIS' || expiredOrder.paymentMethod === 'Transfer') {
       setPaymentMethod(expiredOrder.paymentMethod);
     }
+    if (
+      expiredOrder.midtransVaBank === 'bca' ||
+      expiredOrder.midtransVaBank === 'bni' ||
+      expiredOrder.midtransVaBank === 'bri'
+    ) {
+      setSelectedVaBank(expiredOrder.midtransVaBank);
+    }
     setFocusedOrderId(null);
-    setProofDataUrl('');
-    setProofError(null);
     setStep(availableItems.length > 0 ? 'checkout' : 'menu');
   };
 
@@ -463,7 +454,6 @@ export function CustomerView({
   };
 
   const bannerSrc = settings.bannerDataUrl || DEFAULT_BANNER_URL;
-  const hasBankInfo = Boolean(settings.bankName.trim() || settings.bankAccountNumber.trim());
   const timeoutMinutes = clampPaymentTimeoutMinutes(settings.paymentTimeoutMinutes);
 
   // ============================================================================
@@ -752,6 +742,37 @@ export function CustomerView({
                     })}
                   </div>
 
+                  {paymentMethod === 'Transfer' && (
+                    <div
+                      data-testid="va-bank-selector"
+                      className="rounded-xl border border-[#E2E6DF] bg-[#FAFBF9] p-3 space-y-2"
+                    >
+                      <span className="block text-[11px] font-semibold text-[#18221D]">
+                        Pilih Bank Virtual Account Otomatis
+                      </span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {VA_BANK_OPTIONS.map((bankOpt) => {
+                          const selected = selectedVaBank === bankOpt.code;
+                          return (
+                            <button
+                              key={bankOpt.code}
+                              type="button"
+                              data-testid={`va-bank-${bankOpt.code}`}
+                              onClick={() => setSelectedVaBank(bankOpt.code)}
+                              className={`min-h-[40px] rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                                selected
+                                  ? 'border-[#1E4D3B] bg-[#1E4D3B] text-white'
+                                  : 'border-[#E2E6DF] bg-white text-[#18221D] hover:bg-[#EDF0EA]'
+                              }`}
+                            >
+                              {bankOpt.code.toUpperCase()} VA
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <p className="rounded-xl border border-[#E2E6DF] bg-[#FAFBF9] px-3.5 py-2.5 text-xs text-[#56635B]">
                     Ingin bayar tunai (Cash)? Silakan lakukan pemesanan langsung di meja kasir.
                   </p>
@@ -765,7 +786,7 @@ export function CustomerView({
                 >
                   <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span className="whitespace-nowrap">
-                    {submitting ? 'Membuat Pesanan...' : 'Buat Pesanan & Lanjut Bayar'}
+                    {submitting ? 'Menyiapkan Pembayaran...' : 'Buat Pesanan & Bayar'}
                   </span>
                 </button>
               </div>
@@ -777,7 +798,7 @@ export function CustomerView({
   }
 
   // ============================================================================
-  // HALAMAN 3: PAYMENT FULL-PAGE (Instruksi Pembayaran, Countdown & Upload Bukti)
+  // HALAMAN 3: PAYMENT FULL-PAGE (Midtrans QRIS / VA Otomatis + Countdown)
   // ============================================================================
   if (step === 'payment' && focusedOrder) {
     const remainingMs = getRemainingPaymentMs(focusedOrder.expiredAt, nowMs);
@@ -785,6 +806,8 @@ export function CustomerView({
     const deadlineClock = focusedOrder.expiredAt
       ? formatClockTimeId(focusedOrder.expiredAt)
       : '-';
+    const isExpired = isCustomerOrderExpired(focusedOrder) || remainingMs <= 0;
+    const vaBankLabel = (focusedOrder.midtransVaBank || 'bca').toUpperCase();
 
     return (
       <div data-testid="customer-payment-page" className="min-h-screen bg-[#F6F7F4] text-[#18221D]">
@@ -801,7 +824,7 @@ export function CustomerView({
             </button>
 
             <h1 className="font-display text-sm sm:text-base font-semibold text-[#18221D] truncate">
-              Pembayaran Pesanan
+              Pembayaran Otomatis
             </h1>
 
             <span className="inline-flex items-center gap-1 rounded-lg border border-[#E2E6DF] bg-[#FAFBF9] px-2.5 py-1 font-mono text-xs font-semibold text-[#1E4D3B] whitespace-nowrap shrink-0">
@@ -811,7 +834,7 @@ export function CustomerView({
         </header>
 
         <main className="mx-auto max-w-2xl px-4 py-5 pb-10 sm:px-6">
-          {focusedOrder.status === 'awaiting_payment' ? (
+          {!isExpired && focusedOrder.status === 'awaiting_payment' ? (
             <div
               data-testid="payment-instruction-page"
               className="overflow-hidden rounded-2xl border border-[#E2E6DF] bg-white shadow-sm"
@@ -828,7 +851,9 @@ export function CustomerView({
                   </p>
                 </div>
                 <span className="rounded-lg border border-[#E2E6DF] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E4D3B]">
-                  {focusedOrder.paymentMethod === 'QRIS' ? 'QRIS' : 'Transfer Bank'}
+                  {focusedOrder.paymentMethod === 'QRIS'
+                    ? 'QRIS Midtrans'
+                    : `${vaBankLabel} Virtual Account`}
                 </span>
               </div>
 
@@ -890,18 +915,18 @@ export function CustomerView({
                   </button>
                 </div>
 
-                {/* Payment Method Specific Panel */}
+                {/* Dynamic Midtrans QRIS OR Virtual Account */}
                 {focusedOrder.paymentMethod === 'QRIS' ? (
                   <div className="rounded-xl border border-[#E2E6DF] bg-white p-4 space-y-4">
                     <div className="text-center space-y-3">
                       <p className="font-display text-sm font-semibold text-[#18221D]">
-                        Pindai Kode QRIS {settings.storeName}
+                        Pindai Kode QRIS Dinamis {settings.storeName}
                       </p>
-                      {settings.qrisImageDataUrl ? (
+                      {focusedOrder.midtransQrUrl ? (
                         <>
                           <img
-                            src={settings.qrisImageDataUrl}
-                            alt={`QRIS ${settings.storeName}`}
+                            src={focusedOrder.midtransQrUrl}
+                            alt={`QRIS Dinamis ${settings.storeName}`}
                             referrerPolicy="no-referrer"
                             className="mx-auto max-h-64 w-auto rounded-lg border border-[#E2E6DF] bg-white p-2 object-contain"
                           />
@@ -909,9 +934,9 @@ export function CustomerView({
                             <button
                               type="button"
                               onClick={() =>
-                                downloadDataUrlImage(
-                                  settings.qrisImageDataUrl!,
-                                  `QRIS_${settings.storeName.replace(/\s+/g, '_')}.jpg`
+                                downloadQrImageUrl(
+                                  focusedOrder.midtransQrUrl!,
+                                  `QRIS_${focusedOrder.orderCode}.png`
                                 )
                               }
                               className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#1E4D3B]/30 bg-[#EDF2EE] px-4 py-2 text-xs font-semibold text-[#1E4D3B] hover:bg-[#DCE7DF] whitespace-nowrap"
@@ -923,167 +948,106 @@ export function CustomerView({
                         </>
                       ) : (
                         <div className="rounded-lg border border-dashed border-[#CBD5CC] bg-[#FAFBF9] py-6 px-4 text-xs text-[#56635B]">
-                          Gambar QRIS belum diunggah admin. Anda dapat memindai QRIS cetak di meja
-                          kasir lalu unggah bukti bayar di bawah.
+                          Kode QRIS Midtrans sedang disiapkan. Mohon tunggu beberapa saat.
                         </div>
                       )}
                     </div>
 
                     <ol className="space-y-1.5 border-t border-[#EDF0EA] pt-3 text-xs text-[#56635B] list-decimal list-inside">
                       <li>
-                        Simpan gambar QRIS atau pindai langsung lewat aplikasi m-Banking / e-Wallet
-                        (GoPay, OVO, DANA, ShopeePay).
+                        Pindai QRIS atau simpan gambar QRIS lalu unggah dari galeri di aplikasi
+                        m-Banking / e-Wallet (GoPay, OVO, DANA, ShopeePay, BCA, Mandiri, BRI).
                       </li>
                       <li>
-                        Pastikan nominal pembayaran tepat sebesar{' '}
+                        Nominal{' '}
                         <strong className="text-[#18221D]">
                           {formatRupiah(focusedOrder.total)}
-                        </strong>
-                        .
+                        </strong>{' '}
+                        sudah otomatis terpasang pada QRIS dinamis ini.
                       </li>
-                      <li>Screenshot bukti berhasil bayar dan unggah pada kolom di bawah ini.</li>
+                      <li>
+                        Jangan tutup halaman ini. Setelah pembayaran berhasil, status pesanan Anda
+                        otomatis berubah dan langsung masuk antrian kasir.
+                      </li>
                     </ol>
                   </div>
                 ) : (
                   <div className="rounded-xl border border-[#E2E6DF] bg-white p-4 space-y-3">
                     <p className="font-display text-sm font-semibold text-[#18221D]">
-                      Informasi Rekening Transfer Bank
+                      Nomor Virtual Account ({vaBankLabel})
                     </p>
-                    {hasBankInfo ? (
+                    {focusedOrder.midtransVaNumber ? (
                       <div className="space-y-3 rounded-lg bg-[#FAFBF9] p-3.5 border border-[#EDF0EA]">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-[#56635B]">Bank Tujuan</span>
-                          <span className="font-semibold text-[#18221D]">
-                            {settings.bankName || '-'}
-                          </span>
+                          <span className="text-[#56635B]">Bank Virtual Account</span>
+                          <span className="font-semibold text-[#18221D]">{vaBankLabel} VA</span>
                         </div>
 
                         <div className="flex flex-wrap items-center justify-between gap-2 border-y border-[#E2E6DF] py-2.5">
                           <div>
-                            <p className="text-[11px] text-[#56635B]">Nomor Rekening</p>
+                            <p className="text-[11px] text-[#56635B]">Nomor Virtual Account</p>
                             <p
-                              data-testid="bank-account-large"
+                              data-testid="bank-va-number"
                               className="font-mono text-lg font-bold tracking-wide text-[#18221D] tabular-nums"
                             >
-                              {settings.bankAccountNumber || '-'}
+                              {focusedOrder.midtransVaNumber}
                             </p>
                           </div>
-                          {settings.bankAccountNumber && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopy('account', settings.bankAccountNumber.trim())
-                              }
-                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E2E6DF] bg-white px-3 py-1.5 text-xs font-semibold text-[#18221D] hover:bg-[#EDF0EA] whitespace-nowrap"
-                            >
-                              {copiedKey === 'account' ? (
-                                <>
-                                  <Check className="h-3.5 w-3.5 text-[#15803D]" aria-hidden="true" />
-                                  <span className="text-[#15803D]">No. Rek Disalin</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="h-3.5 w-3.5 text-[#1E4D3B]" aria-hidden="true" />
-                                  <span>Salin No. Rek</span>
-                                </>
-                              )}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopy('account', focusedOrder.midtransVaNumber!.trim())
+                            }
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E2E6DF] bg-white px-3 py-1.5 text-xs font-semibold text-[#18221D] hover:bg-[#EDF0EA] whitespace-nowrap"
+                          >
+                            {copiedKey === 'account' ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-[#15803D]" aria-hidden="true" />
+                                <span className="text-[#15803D]">No. VA Disalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5 text-[#1E4D3B]" aria-hidden="true" />
+                                <span>Salin No. VA</span>
+                              </>
+                            )}
+                          </button>
                         </div>
 
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-[#56635B]">Atas Nama</span>
-                          <span className="font-semibold text-[#18221D]">
-                            {settings.bankAccountHolder || settings.storeName}
-                          </span>
+                          <span className="text-[#56635B]">Merchant</span>
+                          <span className="font-semibold text-[#18221D]">{settings.storeName}</span>
                         </div>
                       </div>
                     ) : (
                       <p className="text-xs text-[#56635B]">
-                        Nomor rekening bank belum diatur admin di Pengaturan.
+                        Nomor Virtual Account sedang dimuat...
                       </p>
                     )}
+
+                    <p className="text-xs text-[#56635B] leading-relaxed">
+                      Transfer tepat sebesar{' '}
+                      <strong className="text-[#18221D]">
+                        {formatRupiah(focusedOrder.total)}
+                      </strong>{' '}
+                      ke nomor Virtual Account di atas. Verifikasi berlangsung 100% otomatis.
+                    </p>
                   </div>
                 )}
 
-                {/* Upload Screenshot Proof */}
-                <div className="rounded-xl border border-[#E2E6DF] bg-[#FAFBF9] p-4 space-y-3">
-                  <div>
-                    <p className="text-xs font-semibold text-[#18221D]">
-                      Unggah Bukti Pembayaran (Screenshot) *
-                    </p>
-                    <p className="text-[11px] text-[#56635B] mt-0.5">
-                      Wajib unggah screenshot transfer / QRIS berhasil sebelum menekan tombol di
-                      bawah.
-                    </p>
-                  </div>
-
-                  {proofError && (
-                    <div
-                      role="alert"
-                      className="rounded-lg border border-[#B91C1C]/25 bg-[#B91C1C]/10 px-3 py-2 text-xs font-medium text-[#7F1D1D]"
-                    >
-                      {proofError}
-                    </div>
-                  )}
-
-                  {proofDataUrl ? (
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-lg border border-[#15803D]/30 bg-white p-3">
-                      <img
-                        src={proofDataUrl}
-                        alt="Pratinjau bukti pembayaran"
-                        className="h-24 w-24 shrink-0 rounded-lg object-cover border border-[#E2E6DF]"
-                      />
-                      <div className="flex-1 min-w-0 space-y-2">
-                        <p className="text-xs font-semibold text-[#15803D]">
-                          Bukti pembayaran siap dikirim
-                        </p>
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E6DF] bg-[#FAFBF9] px-3 py-1.5 text-xs font-medium text-[#18221D] hover:bg-[#EDF0EA]">
-                          <ImagePlus className="h-3.5 w-3.5 text-[#1E4D3B]" aria-hidden="true" />
-                          <span>Ganti Screenshot</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            disabled={uploadingProof}
-                            onChange={handleUploadProofFile}
-                            aria-label="Unggah bukti pembayaran"
-                            className="sr-only"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  ) : (
-                    <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-[#B8C4BC] bg-white px-4 py-6 text-center hover:bg-[#F2F4F0] transition-colors">
-                      <ImagePlus className="h-6 w-6 text-[#1E4D3B] mb-1.5" aria-hidden="true" />
-                      <span className="text-xs font-semibold text-[#18221D]">
-                        {uploadingProof
-                          ? 'Memproses screenshot...'
-                          : 'Pilih Foto / Screenshot Bukti Bayar'}
-                      </span>
-                      <span className="mt-0.5 text-[11px] text-[#56635B]">
-                        Format JPG/PNG dari galeri HP
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        disabled={uploadingProof}
-                        onChange={handleUploadProofFile}
-                        aria-label="Unggah bukti pembayaran"
-                        className="sr-only"
-                      />
-                    </label>
-                  )}
-
-                  <button
-                    type="button"
-                    data-testid="submit-payment-proof-btn"
-                    onClick={handleConfirmProofSubmit}
-                    disabled={!proofDataUrl || submittingProof || uploadingProof}
-                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#1E4D3B] px-4 py-3 text-sm font-semibold text-white hover:bg-[#163B2D] disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>{submittingProof ? 'Mengirim Bukti...' : 'Saya Sudah Bayar'}</span>
-                  </button>
+                {/* Real-time automatic status listener notice */}
+                <div
+                  data-testid="midtrans-auto-listener-box"
+                  className="flex items-center gap-3 rounded-xl border border-[#1E4D3B]/20 bg-[#EDF7F0] px-4 py-3 text-xs text-[#1E4D3B]"
+                >
+                  <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#15803D] opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#15803D]" />
+                  </span>
+                  <p className="font-medium leading-snug">
+                    Menunggu konfirmasi otomatis dari Midtrans — tidak perlu unggah bukti bayar.
+                    Halaman akan otomatis berpindah setelah pembayaran sukses.
+                  </p>
                 </div>
               </div>
             </div>
@@ -1101,7 +1065,7 @@ export function CustomerView({
                 </h2>
                 <p className="text-xs text-[#56635B] max-w-md mx-auto leading-relaxed">
                   Pesanan <strong>{focusedOrder.queueNumber}</strong> ({focusedOrder.tableNumber})
-                  otomatis dibatalkan karena melewati batas waktu pembayaran {timeoutMinutes} menit.
+                  otomatis hangus karena melewati batas waktu pembayaran {timeoutMinutes} menit.
                 </p>
               </div>
 
@@ -1126,7 +1090,112 @@ export function CustomerView({
   }
 
   // ============================================================================
-  // HALAMAN 4: STATUS REAL-TIME FULL-PAGE (Pelacakan Status Pesanan)
+  // HALAMAN 4a: SUCCESS FULL-PAGE (Animasi Centang Hijau Besar Otomatis)
+  // ============================================================================
+  if (step === 'success' && focusedOrder) {
+    return (
+      <div
+        data-testid="customer-success-page"
+        className="min-h-screen flex flex-col bg-[#F6F7F4] text-[#18221D]"
+      >
+        <header className="sticky top-0 z-30 border-b border-[#E2E6DF] bg-white/95 backdrop-blur-sm">
+          <div className="mx-auto flex h-14 max-w-3xl items-center justify-between gap-3 px-4 sm:px-6">
+            <button
+              type="button"
+              data-testid="back-from-success-btn"
+              onClick={() => setStep('menu')}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-[#1E4D3B] hover:bg-[#EDF2EE] whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Kembali</span>
+            </button>
+
+            <h1 className="font-display text-sm sm:text-base font-semibold text-[#18221D] truncate">
+              Pembayaran Berhasil
+            </h1>
+
+            <span className="inline-flex items-center gap-1 rounded-lg border border-[#E2E6DF] bg-[#FAFBF9] px-2.5 py-1 font-mono text-xs font-semibold text-[#1E4D3B] whitespace-nowrap shrink-0">
+              {focusedOrder.tableNumber}
+            </span>
+          </div>
+        </header>
+
+        <main className="mx-auto flex w-full max-w-xl flex-1 items-center px-4 py-8 sm:px-6">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35 }}
+            className="w-full rounded-3xl border border-[#15803D]/25 bg-white p-6 sm:p-8 text-center shadow-sm space-y-6"
+          >
+            <motion.div
+              initial={{ scale: 0.4, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+              className="mx-auto flex h-24 w-24 items-center justify-center rounded-full bg-[#15803D] text-white shadow-lg shadow-[#15803D]/25"
+            >
+              <Check className="h-12 w-12 stroke-[3]" aria-hidden="true" />
+            </motion.div>
+
+            <div className="space-y-2">
+              <span className="inline-block rounded-lg bg-[#DCFCE7] px-3 py-1 text-[11px] font-bold tracking-wide text-[#15803D] uppercase">
+                LUNAS OTOMATIS
+              </span>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-[#18221D] leading-snug">
+                Pembayaran Selesai! Silakan Tunggu, Pesanan Anda Sudah Masuk ke Antrian Kasir
+              </h2>
+              <p className="text-xs sm:text-sm text-[#56635B]">
+                Terima kasih, <strong>{focusedOrder.customerName}</strong>. Pesanan Anda untuk{' '}
+                <strong>{focusedOrder.tableNumber}</strong> segera diproses oleh dapur kami.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-[#EDF0EA] bg-[#FAFBF9] p-4 text-xs space-y-2 text-left">
+              <div className="flex items-center justify-between">
+                <span className="text-[#56635B]">Nomor Antrian</span>
+                <span className="font-mono text-base font-bold text-[#1E4D3B] tabular-nums">
+                  {focusedOrder.queueNumber}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[#56635B]">Kode Pesanan</span>
+                <span className="font-mono font-semibold text-[#18221D]">
+                  {focusedOrder.orderCode}
+                </span>
+              </div>
+              <div className="flex items-center justify-between border-t border-[#E2E6DF] pt-2">
+                <span className="text-[#56635B]">Total Dibayar</span>
+                <span className="font-mono text-sm font-bold text-[#15803D] tabular-nums">
+                  {formatRupiah(focusedOrder.total)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2.5 sm:flex-row">
+              <button
+                type="button"
+                data-testid="track-order-status-btn"
+                onClick={() => setStep('status')}
+                className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#1E4D3B] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#163B2D] whitespace-nowrap"
+              >
+                <span>Lacak Status Pesanan</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setStep('menu')}
+                className="flex min-h-[46px] flex-1 items-center justify-center rounded-xl border border-[#E2E6DF] bg-white px-4 py-2.5 text-sm font-semibold text-[#18221D] hover:bg-[#F2F4F0] whitespace-nowrap"
+              >
+                Pesan Menu Lain
+              </button>
+            </div>
+          </motion.div>
+        </main>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // HALAMAN 4b: STATUS REAL-TIME FULL-PAGE (Pelacakan Status Pesanan)
   // ============================================================================
   if (step === 'status' && focusedOrder) {
     const stepIdx = getCustomerOrderStepIndex(focusedOrder.status);
@@ -1191,8 +1260,8 @@ export function CustomerView({
               {[
                 {
                   step: 1,
-                  title: 'Menunggu Verifikasi Kasir',
-                  desc: 'Bukti pembayaran sedang dicek kasir',
+                  title: 'Menunggu Konfirmasi Kasir',
+                  desc: 'Pembayaran lunas otomatis & masuk antrian kasir',
                 },
                 {
                   step: 2,

@@ -340,10 +340,30 @@ export async function submitCustomerPaymentProofInFirestore(
   );
 }
 
+export async function updateCustomerOrderMidtransDataInFirestore(
+  orderId: string,
+  data: {
+    midtransOrderId?: string;
+    midtransQrUrl?: string;
+    midtransVaNumber?: string;
+    midtransVaBank?: string;
+    midtransTransactionStatus?: string;
+  }
+): Promise<void> {
+  await setDoc(
+    doc(db, COLLECTIONS.CUSTOMER_ORDERS, orderId),
+    stripUndefined(data as Record<string, unknown>),
+    { merge: true }
+  );
+}
+
 export async function markCustomerOrderExpiredInFirestore(orderId: string): Promise<void> {
   await setDoc(
     doc(db, COLLECTIONS.CUSTOMER_ORDERS, orderId),
-    { status: 'expired' as CustomerOrderStatus },
+    {
+      status: 'hangus' as CustomerOrderStatus,
+      paymentStatus: 'hangus',
+    },
     { merge: true }
   );
 }

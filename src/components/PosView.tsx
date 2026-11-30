@@ -36,6 +36,7 @@ import {
   DEFAULT_BANNER_URL,
   formatClockTimeId,
   formatRupiah,
+  isCustomerOrderWaitingCashier,
   isProductAvailable,
   sortProductsByAvailability,
   splitItemsByKitchenStation,
@@ -95,11 +96,14 @@ export function PosView({
   onGoToProducts,
 }: PosViewProps) {
   const awaitingPaymentOrders = useMemo(
-    () => queueOrders.filter((o) => o.status === 'awaiting_payment'),
+    () =>
+      queueOrders.filter(
+        (o) => o.status === 'awaiting_payment' && o.paymentStatus !== 'paid'
+      ),
     [queueOrders]
   );
   const pendingOrders = useMemo(
-    () => queueOrders.filter((o) => o.status === 'pending'),
+    () => queueOrders.filter((o) => isCustomerOrderWaitingCashier(o)),
     [queueOrders]
   );
   const processingOrders = useMemo(
@@ -356,11 +360,11 @@ export function PosView({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EDF0EA] pb-3">
               <div>
                 <h2 className="font-display text-sm font-semibold text-[#18221D]">
-                  Menunggu Verifikasi Pembayaran ({pendingOrders.length})
+                  Antrian Lunas — Menunggu Konfirmasi Dapur ({pendingOrders.length})
                 </h2>
                 <p className="text-xs text-[#56635B]">
-                  Periksa bukti bayar QRIS / Transfer dari pelanggan, lalu konfirmasi untuk
-                  mencatat laporan &amp; mencetak tiket Dapur Makanan dan Station Minuman.
+                  Pesanan yang sudah dibayar otomatis via Midtrans akan tampil di sini. Tekan
+                  konfirmasi untuk mencetak tiket Dapur Makanan dan Station Minuman.
                 </p>
               </div>
             </div>
@@ -368,11 +372,11 @@ export function PosView({
             {pendingOrders.length === 0 ? (
               <div className="rounded-lg border border-dashed border-[#D5DCD2] bg-[#FAFBF9] py-8 px-4 text-center">
                 <p className="text-sm font-medium text-[#18221D]">
-                  Belum ada pesanan menunggu verifikasi
+                  Belum ada pesanan lunas menunggu konfirmasi
                 </p>
                 <p className="mt-1 text-xs text-[#56635B]">
-                  Pesanan yang sudah mengunggah bukti bayar via scan QR akan langsung muncul di sini
-                  dengan notifikasi suara.
+                  Pesanan QRIS / Virtual Account yang lunas otomatis via Midtrans akan langsung
+                  muncul di sini dengan notifikasi suara.
                 </p>
               </div>
             ) : (
@@ -380,6 +384,7 @@ export function PosView({
                 {pendingOrders.map((ord) => {
                   const split = splitItemsByKitchenStation(ord.items, products);
                   const isConfirming = confirmingOrderId === ord.id;
+                  const isAutoPaid = ord.paymentStatus === 'paid';
                   return (
                     <div
                       key={ord.id}
@@ -389,20 +394,31 @@ export function PosView({
                       <div className="space-y-3">
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="font-mono text-base font-bold text-[#1E4D3B] tabular-nums">
-                              Antrian {ord.queueNumber || ord.orderCode} · {ord.tableNumber}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-mono text-base font-bold text-[#1E4D3B] tabular-nums">
+                                Antrian {ord.queueNumber || ord.orderCode} · {ord.tableNumber}
+                              </p>
+                              {isAutoPaid && (
+                                <span
+                                  data-testid={`badge-lunas-midtrans-${ord.id}`}
+                                  className="inline-flex items-center gap-1 rounded bg-[#15803D] px-2 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase whitespace-nowrap"
+                                >
+                                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                                  <span>LUNAS OTOMATIS MIDTRANS</span>
+                                </span>
+                              )}
+                            </div>
                             <p className="mt-0.5 text-sm font-semibold text-[#18221D] truncate">
                               Atas Nama: {ord.customerName}
                             </p>
                             <p className="mt-0.5 text-xs text-[#56635B]">
                               Jam {formatClockTimeId(ord.createdAt)} · Metode:{' '}
-                              <strong className="text-[#18221D]">{ord.paymentMethod}</strong>{' '}
-                              {ord.paymentProofDataUrl
-                                ? '(Bukti bayar terunggah)'
-                                : ord.paymentConfirmedByCustomer
-                                  ? '(Pelanggan klik Sudah Bayar)'
+                              <strong className="text-[#18221D]">
+                                {ord.paymentMethod}
+                                {ord.midtransVaBank
+                                  ? ` (${ord.midtransVaBank.toUpperCase()} VA)`
                                   : ''}
+                              </strong>
                             </p>
                           </div>
 
@@ -537,7 +553,9 @@ export function PosView({
                       </span>
                     </div>
                     <p className="text-[#56635B]">
-                      {ord.customerName} · {ord.paymentMethod} · Belum unggah bukti
+                      {ord.customerName} · {ord.paymentMethod}
+                      {ord.midtransVaBank ? ` (${ord.midtransVaBank.toUpperCase()} VA)` : ''} ·
+                      Menunggu pembayaran otomatis Midtrans
                     </p>
                   </div>
                 ))}

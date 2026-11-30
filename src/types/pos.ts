@@ -78,11 +78,17 @@ export interface SaleTransaction {
 
 export type CustomerOrderStatus =
   | 'awaiting_payment'
+  | 'menunggu_konfirmasi'
   | 'pending'
   | 'processing'
   | 'completed'
   | 'cancelled'
-  | 'expired';
+  | 'expired'
+  | 'hangus';
+
+export type MidtransPaymentStatus = 'pending' | 'paid' | 'hangus';
+
+export type MidtransVaBank = 'bca' | 'bni' | 'bri';
 
 export interface CustomerOrder {
   id: string;
@@ -94,10 +100,17 @@ export interface CustomerOrder {
   items: CartItem[];
   total: number;
   paymentMethod: PaymentMethod;
+  paymentStatus?: MidtransPaymentStatus;
   paymentConfirmedByCustomer?: boolean;
   paymentProofDataUrl?: string;
   paymentSubmittedAt?: string;
+  paidAt?: string;
   expiredAt?: string;
+  midtransOrderId?: string;
+  midtransQrUrl?: string;
+  midtransVaNumber?: string;
+  midtransVaBank?: string;
+  midtransTransactionStatus?: string;
   status: CustomerOrderStatus;
   createdAt: string;
   processedTransactionId?: string;
